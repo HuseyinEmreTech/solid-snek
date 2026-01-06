@@ -37,7 +37,7 @@ class DBusService(dbus.service.Object):
 
     Allows for dynamic method adding
     """
-    BUS_NAME = 'org.razer'
+    BUS_NAME = 'org.linrazer'
 
     def __init__(self, object_path):
         """

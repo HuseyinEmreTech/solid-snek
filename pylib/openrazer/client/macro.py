@@ -12,7 +12,7 @@ class RazerMacro(object):
     def __init__(self, serial: str, devname: str, daemon_dbus=None, capabilities=None):
         if daemon_dbus is None:
             session_bus = _dbus.SessionBus()
-            daemon_dbus = session_bus.get_object("org.razer", "/org/razer/device/{0}".format(serial))
+            daemon_dbus = session_bus.get_object("org.linrazer", "/org/razer/device/{0}".format(serial))
 
         if capabilities is None:
             self._capabilities = {}

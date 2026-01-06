@@ -19,7 +19,7 @@ class RazerDevice(object):
         # Load up the DBus
         if daemon_dbus is None:
             session_bus = _dbus.SessionBus()
-            daemon_dbus = session_bus.get_object("org.razer", "/org/razer/device/{0}".format(serial))
+            daemon_dbus = session_bus.get_object("org.linrazer", "/org/razer/device/{0}".format(serial))
 
         self._dbus = daemon_dbus
 

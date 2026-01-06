@@ -193,3 +193,65 @@ class RazerKrakenKittyV2(__RazerDevice):
                'set_custom_kraken']
 
     DEVICE_IMAGE = "https://medias-p1.phoenix.razer.com/sys-master-phoenix-images-container/hcc/h6b/9631977570334/kraken-kitty-v2-quartz-500x500.png"
+
+
+class RazerNariUltimate(__RazerDevice):
+    """
+    Class for the Razer Nari Ultimate
+    """
+    EVENT_FILE_REGEX = re.compile(r'.*Razer_Nari_Ultimate-event-if03')
+
+    USB_VID = 0x1532
+    USB_PID = 0x051a
+    METHODS = ['get_device_type_headset',
+               'set_static_effect', 'set_spectrum_effect', 'set_none_effect', 'set_breath_single_effect',
+               'set_breath_dual_effect', 'set_breath_triple_effect',
+               'set_custom_kraken']
+
+    DEVICE_IMAGE = "https://assets.razerzone.com/eeimages/support/products/1410/nari_ultimate_render.png"
+
+    def _suspend_device(self):
+        self.suspend_args.clear()
+        self.suspend_args['effect'] = self.zone["backlight"]["effect"]
+        self.suspend_args['args'] = self.zone["backlight"]["colors"][0:3]
+        _dbus_chroma.set_none_effect(self)
+
+    def _resume_device(self):
+        effect = self.suspend_args.get('effect', '')
+        args = self.suspend_args.get('args', [])
+        if effect == 'spectrum':
+            _dbus_chroma.set_spectrum_effect(self)
+        elif effect == 'static':
+            _dbus_chroma.set_static_effect(self, *args)
+
+
+class RazerNari(__RazerDevice):
+    """
+    Class for the Razer Nari
+    """
+    EVENT_FILE_REGEX = re.compile(r'.*Razer_Nari-event-if03')
+
+    USB_VID = 0x1532
+    USB_PID = 0x051b
+    METHODS = ['get_device_type_headset',
+               'set_static_effect', 'set_spectrum_effect', 'set_none_effect', 'set_breath_single_effect',
+               'set_breath_dual_effect', 'set_breath_triple_effect',
+               'set_custom_kraken']
+
+    DEVICE_IMAGE = "https://assets.razerzone.com/eeimages/support/products/1411/nari_wireless_render.png"
+
+
+class RazerNariEssential(__RazerDevice):
+    """
+    Class for the Razer Nari Essential
+    """
+    EVENT_FILE_REGEX = re.compile(r'.*Razer_Nari_Essential-event-if03')
+
+    USB_VID = 0x1532
+    USB_PID = 0x051c
+    METHODS = ['get_device_type_headset',
+               'set_static_effect', 'set_spectrum_effect', 'set_none_effect', 'set_breath_single_effect',
+               'set_breath_dual_effect', 'set_breath_triple_effect',
+               'set_custom_kraken']
+
+    DEVICE_IMAGE = "https://assets.razerzone.com/eeimages/support/products/1412/nari_essential_render.png"

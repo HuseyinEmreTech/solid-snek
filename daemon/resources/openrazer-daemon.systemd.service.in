@@ -4,7 +4,7 @@ Documentation=man:openrazer-daemon(8)
 
 [Service]
 Type=dbus
-BusName=org.razer
+BusName=org.linrazer
 ExecStart=##PREFIX##/bin/openrazer-daemon -F
 
 [Install]

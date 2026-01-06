@@ -218,7 +218,7 @@ class RazerLaptopStandChromaV2(_RazerDeviceBrightnessSuspend):
     """
     Class for the Razer Laptop Stand Chroma V2
     """
-    EVENT_FILE_REGEX = re.compile(r'.*RAZER_Razer_Laptop_Stand_Chroma_V2-event-if01')
+    EVENT_FILE_REGEX = re.compile(r'.*RAZER_Razer_Laptop_Stand_Chroma_V2-event-(if0[0-9]|kbd)')
 
     USB_VID = 0x1532
     USB_PID = 0x0F2B

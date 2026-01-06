@@ -405,7 +405,8 @@ class RazerDevice(DBusService):
                 # load brightness level
                 bright_func = None
                 if i == "backlight":
-                    bright_func = getattr(self, "setBrightness", None)
+                    # Prefer setBacklightBrightness if available, fallback to setBrightness
+                    bright_func = getattr(self, "setBacklightBrightness", None) or getattr(self, "setBrightness", None)
                 elif 'set_' + i + '_brightness' in self.METHODS:
                     bright_func = getattr(self, "set" + self.capitalize_first_char(i) + "Brightness", None)
 
@@ -427,7 +428,8 @@ class RazerDevice(DBusService):
                 # set brightness level
                 bright_func = None
                 if i == "backlight":
-                    bright_func = getattr(self, "setBrightness", None)
+                    # Prefer setBacklightBrightness if available, fallback to setBrightness
+                    bright_func = getattr(self, "setBacklightBrightness", None) or getattr(self, "setBrightness", None)
                 elif 'set_' + i + '_brightness' in self.METHODS:
                     bright_func = getattr(self, "set" + self.capitalize_first_char(i) + "Brightness", None)
 

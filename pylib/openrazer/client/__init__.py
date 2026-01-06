@@ -21,7 +21,7 @@ class DeviceManager(object):
         # Load up the DBus
         session_bus = _dbus.SessionBus()
         try:
-            self._dbus = session_bus.get_object("org.razer", "/org/razer")
+            self._dbus = session_bus.get_object("org.linrazer", "/org/razer")
         except _dbus.DBusException:
             raise DaemonNotFound("Could not connect to daemon")
 

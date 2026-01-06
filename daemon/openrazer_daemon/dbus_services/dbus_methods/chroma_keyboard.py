@@ -261,9 +261,9 @@ def set_wheel_effect(self, direction):
     # Notify others
     self.send_effect_event('setWheel', direction)
 
-    # Note: wheel direction is saved in wave_dir!
-    # TODO: Add wheel_dir field handling instead!
+    # Persist wheel direction separately for clarity, keep wave_dir for compatibility
     self.set_persistence("backlight", "effect", 'wheel')
+    self.set_persistence("backlight", "wheel_dir", int(direction))
     self.set_persistence("backlight", "wave_dir", int(direction))
 
     driver_path = self.get_driver_path('matrix_effect_wheel')

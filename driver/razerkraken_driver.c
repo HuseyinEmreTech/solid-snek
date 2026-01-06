@@ -223,6 +223,18 @@ static ssize_t razer_attr_read_device_type(struct device *dev, struct device_att
         device_type = "Razer Kraken Kitty V2\n";
         break;
 
+    case USB_DEVICE_ID_RAZER_NARI_ULTIMATE:
+        device_type = "Razer Nari Ultimate\n";
+        break;
+
+    case USB_DEVICE_ID_RAZER_NARI:
+        device_type = "Razer Nari\n";
+        break;
+
+    case USB_DEVICE_ID_RAZER_NARI_ESSENTIAL:
+        device_type = "Razer Nari Essential\n";
+        break;
+
     default:
         device_type = "Unknown Device\n";
     }
@@ -706,6 +718,9 @@ static void razer_kraken_init(struct razer_kraken_device *dev, struct usb_interf
     case USB_DEVICE_ID_RAZER_KRAKEN_V2:
     case USB_DEVICE_ID_RAZER_KRAKEN_ULTIMATE:
     case USB_DEVICE_ID_RAZER_KRAKEN_KITTY_V2:
+    case USB_DEVICE_ID_RAZER_NARI_ULTIMATE:
+    case USB_DEVICE_ID_RAZER_NARI:
+    case USB_DEVICE_ID_RAZER_NARI_ESSENTIAL:
         dev->led_mode_address = KYLIE_SET_LED_ADDRESS;
         dev->custom_address = KYLIE_CUSTOM_ADDRESS_START;
         dev->breathing_address[0] = KYLIE_BREATHING1_ADDRESS_START;
@@ -764,6 +779,9 @@ static int razer_kraken_probe(struct hid_device *hdev, const struct hid_device_i
         case USB_DEVICE_ID_RAZER_KRAKEN_V2:
         case USB_DEVICE_ID_RAZER_KRAKEN_ULTIMATE:
         case USB_DEVICE_ID_RAZER_KRAKEN_KITTY_V2:
+        case USB_DEVICE_ID_RAZER_NARI_ULTIMATE:
+        case USB_DEVICE_ID_RAZER_NARI:
+        case USB_DEVICE_ID_RAZER_NARI_ESSENTIAL:
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_matrix_effect_none);            // No effect
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_matrix_effect_spectrum);        // Spectrum effect
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_matrix_effect_static);          // Static effect
@@ -866,6 +884,9 @@ static const struct hid_device_id razer_devices[] = {
     { HID_USB_DEVICE(USB_VENDOR_ID_RAZER,USB_DEVICE_ID_RAZER_KRAKEN_V2) },
     { HID_USB_DEVICE(USB_VENDOR_ID_RAZER,USB_DEVICE_ID_RAZER_KRAKEN_ULTIMATE) },
     { HID_USB_DEVICE(USB_VENDOR_ID_RAZER,USB_DEVICE_ID_RAZER_KRAKEN_KITTY_V2) },
+    { HID_USB_DEVICE(USB_VENDOR_ID_RAZER,USB_DEVICE_ID_RAZER_NARI_ULTIMATE) },
+    { HID_USB_DEVICE(USB_VENDOR_ID_RAZER,USB_DEVICE_ID_RAZER_NARI) },
+    { HID_USB_DEVICE(USB_VENDOR_ID_RAZER,USB_DEVICE_ID_RAZER_NARI_ESSENTIAL) },
     { 0 }
 };
 
