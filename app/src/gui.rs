@@ -3,6 +3,7 @@
 mod performance;
 mod settings;
 mod widgets;
+mod window;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
@@ -72,8 +73,9 @@ pub fn run(preferences: Preferences) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("solid-snek")
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([900.0, 620.0]),
+            .with_decorations(false)
+            .with_inner_size([1180.0, 782.0])
+            .with_min_inner_size([900.0, 642.0]),
         ..Default::default()
     };
     set_lang(preferences.language);
@@ -488,6 +490,7 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(16, 24)),
             )
             .show(ui, |ui| self.rail(ui, &mut state));
+        window::title_bar(ui);
 
         let mut queued = Vec::new();
         match self.page {
@@ -542,6 +545,7 @@ impl eframe::App for App {
         }
         self.flush(&ctx);
         self.direct();
+        window::resize_edges(&ctx);
     }
 
     /// Kareler kesilince cihaz son karede donar; kapanmadan kendi efekti geri verilir.
@@ -568,6 +572,9 @@ impl eframe::App for App {
 
 impl App {
     fn rail(&mut self, ui: &mut Ui, state: &mut Option<Result<Snapshot, Trouble>>) {
+        let mut top = ui.max_rect().expand2(vec2(16.0, 24.0));
+        top.set_height(68.0);
+        window::drag_area(ui, top, "rail-top");
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add_space(12.0);
@@ -739,30 +746,35 @@ impl App {
             .frame(Frame::new().inner_margin(Margin {
                 left: MARGIN,
                 right: MARGIN,
-                top: 24,
+                top: 12,
                 bottom: 6,
             }))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let name = names.as_deref().unwrap_or(short_name(&device.name));
-                    // İki cihazın adı dar pencerede sekmelerin altına girmesin.
-                    let narrow = names.is_some() && ui.available_width() < 800.0;
-                    let size = if narrow { 22.0 } else { 30.0 };
-                    ui.label(RichText::new(name).font(theme::display(size)));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 26.0;
-                        if has_performance
-                            && tab(
-                                ui,
-                                shown == Tab::Performance,
-                                t("Performans", "Performance"),
-                            )
-                        {
-                            self.tab = Tab::Performance;
-                        }
-                        if has_light && tab(ui, shown == Tab::Light, t("Işık", "Light")) {
-                            self.tab = Tab::Light;
-                        }
+                let name = names.as_deref().unwrap_or(short_name(&device.name));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 26.0;
+                    ui.set_height(40.0);
+                    if has_performance
+                        && tab(
+                            ui,
+                            shown == Tab::Performance,
+                            t("Performans", "Performance"),
+                        )
+                    {
+                        self.tab = Tab::Performance;
+                    }
+                    if has_light && tab(ui, shown == Tab::Light, t("Işık", "Light")) {
+                        self.tab = Tab::Light;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        // İki cihazın adı dar pencerede sekmelerin altına girmesin.
+                        let full = ui
+                            .painter()
+                            .layout_no_wrap(name.to_owned(), theme::display(30.0), theme::INK)
+                            .size()
+                            .x;
+                        let size = 30.0 * (ui.available_width() / full).min(1.0);
+                        ui.label(RichText::new(name).font(theme::display(size.floor())));
                     });
                 });
                 if let Some(error) = &self.command_error {

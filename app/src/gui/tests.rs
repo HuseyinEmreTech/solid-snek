@@ -92,7 +92,7 @@ struct Bench {
 
 impl Bench {
     fn new(state: Result<Snapshot, Trouble>) -> Self {
-        Self::sized(state, [1180.0, 760.0])
+        Self::sized(state, [1180.0, 782.0])
     }
 
     fn sized(state: Result<Snapshot, Trouble>, size: [f32; 2]) -> Self {
@@ -1064,7 +1064,7 @@ fn screenshots() {
     let mut bench = Bench::new(with(vec![dark]));
     shot(&mut bench, "mouse-brightness-zero");
 
-    let mut bench = Bench::sized(with(vec![wave(), cobra()]), [900.0, 620.0]);
+    let mut bench = Bench::sized(with(vec![wave(), cobra()]), [900.0, 642.0]);
     shot(&mut bench, "desk-small-window");
     bench.click_headset();
     shot(&mut bench, "headset-small-window");

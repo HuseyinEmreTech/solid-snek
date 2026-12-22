@@ -524,6 +524,7 @@ mod tests {
             gui,
             include_str!("gui/performance.rs"),
             include_str!("gui/settings.rs"),
+            include_str!("gui/window.rs"),
             include_str!("gui/widgets.rs"),
             &daemon[label_start..label_end],
             include_str!("pairing.rs"),
