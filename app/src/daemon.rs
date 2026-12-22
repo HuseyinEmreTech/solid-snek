@@ -365,6 +365,14 @@ pub enum Command {
     SaveDesk(Desk),
     SavePreferences(Preferences),
     RefreshHeadset,
+    AudioMute {
+        channel: crate::audio::Channel,
+        muted: bool,
+    },
+    AudioVolume {
+        channel: crate::audio::Channel,
+        percent: u8,
+    },
     StartDaemon,
 }
 
@@ -398,6 +406,20 @@ impl Command {
             ) => serial == old_serial && discriminant(setting) == discriminant(old_setting),
             (Self::Dpi { serial, .. }, Self::Dpi { serial: old, .. })
             | (Self::Keys { serial, .. }, Self::Keys { serial: old, .. }) => serial == old,
+            (
+                Self::AudioMute { channel, .. },
+                Self::AudioMute {
+                    channel: old_channel,
+                    ..
+                },
+            )
+            | (
+                Self::AudioVolume { channel, .. },
+                Self::AudioVolume {
+                    channel: old_channel,
+                    ..
+                },
+            ) => channel == old_channel,
             _ => true,
         };
         discriminant(self) == discriminant(old) && same_target
@@ -746,6 +768,10 @@ impl Client {
             Command::SaveDesk(desk) => desk.save(),
             Command::SavePreferences(preferences) => crate::tray::apply(preferences),
             Command::RefreshHeadset => Ok(()),
+            Command::AudioMute { channel, muted } => crate::audio::set_mute(*channel, *muted),
+            Command::AudioVolume { channel, percent } => {
+                crate::audio::set_volume(*channel, *percent)
+            }
             Command::StartDaemon => start_daemon(),
         }
     }

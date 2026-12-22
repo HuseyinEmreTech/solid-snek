@@ -144,6 +144,19 @@ impl Bench {
     }
 }
 
+fn headset_audio() -> Option<HeadsetAudio> {
+    Some(HeadsetAudio {
+        microphone: Control {
+            muted: false,
+            volume: 65,
+        },
+        sound: Control {
+            muted: false,
+            volume: 52,
+        },
+    })
+}
+
 fn update(state: Result<Snapshot, Trouble>, commands: usize) -> Update {
     Update {
         state,
@@ -154,6 +167,7 @@ fn update(state: Result<Snapshot, Trouble>, commands: usize) -> Update {
                 charging: false,
             }),
         }),
+        audio: headset_audio(),
         host: Host::Present,
         commands,
         error: None,
@@ -501,6 +515,31 @@ fn only_a_newer_value_of_the_same_setting_replaces_a_waiting_command() {
     assert!(setting(Setting::IdleMinutes(6)).replaces(&idle));
     assert!(!setting(Setting::LowBattery(10)).replaces(&idle));
     assert!(!Command::Refresh.replaces(&idle));
+    let volume = Command::AudioVolume {
+        channel: Channel::Microphone,
+        percent: 50,
+    };
+    assert!(
+        Command::AudioVolume {
+            channel: Channel::Microphone,
+            percent: 60,
+        }
+        .replaces(&volume)
+    );
+    assert!(
+        !Command::AudioVolume {
+            channel: Channel::Sound,
+            percent: 60,
+        }
+        .replaces(&volume)
+    );
+    assert!(
+        !Command::AudioMute {
+            channel: Channel::Microphone,
+            muted: true,
+        }
+        .replaces(&volume)
+    );
 }
 
 #[test]
@@ -582,11 +621,181 @@ fn no_device_explains_what_to_check() {
 #[test]
 fn pairing_error_is_shown_and_can_be_retried() {
     let mut bench = Bench::new(with(vec![cobra()]));
-    bench.click_headset();
+    bench.click_settings();
+    bench
+        .harness
+        .get_by_label(t("Kulaklık eşleştirme", "Headset pairing"));
     bench.harness.state_mut().pairing = Pairing::Finished(Err("alıcı yok".into()));
     bench.harness.run();
     bench.harness.get_by_label("alıcı yok");
     bench.harness.get_by_label(t("Eşleştir", "Pair"));
+}
+
+#[test]
+fn headset_pairing_lives_in_settings_only_with_a_receiver() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click_headset();
+    assert!(
+        bench
+            .harness
+            .query_by_label(t("Kulaklık eşleştirme", "Headset pairing"))
+            .is_none()
+    );
+    bench.click(t("Ayarlar'ı aç", "Open Settings"));
+    bench
+        .harness
+        .get_by_label(t("Kulaklık eşleştirme", "Headset pairing"));
+    bench.harness.get_by_label(t("Eşleştir", "Pair"));
+
+    let mut bench = Bench::new(with(vec![cobra()]));
+    let mut missing = update(with(vec![cobra()]), 0);
+    missing.headset = None;
+    bench.updates.send(missing).unwrap();
+    bench.harness.run();
+    bench.click_settings();
+    assert!(
+        bench
+            .harness
+            .query_by_label(t("Kulaklık eşleştirme", "Headset pairing"))
+            .is_none()
+    );
+}
+
+#[test]
+fn settings_about_credits_the_author() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click_settings();
+    bench.harness.get_by_label(t(
+        "HuseyinEmreTech tarafından yapıldı",
+        "Made by HuseyinEmreTech",
+    ));
+}
+
+#[test]
+fn headset_switches_send_mute_commands_and_change_at_once() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click_headset();
+    bench.click(t("Mikrofon açık", "Microphone on"));
+    assert_eq!(
+        bench.sent(),
+        [Command::AudioMute {
+            channel: Channel::Microphone,
+            muted: true,
+        }]
+    );
+    assert!(bench.harness.state().audio.unwrap().microphone.muted);
+
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click_headset();
+    bench.click(t("Ses açık", "Sound on"));
+    assert_eq!(
+        bench.sent(),
+        [Command::AudioMute {
+            channel: Channel::Sound,
+            muted: true,
+        }]
+    );
+    assert!(bench.harness.state().audio.unwrap().sound.muted);
+}
+
+#[test]
+fn headset_sliders_send_volume_commands_and_change_at_once() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click_headset();
+    bench
+        .harness
+        .get_by_label(t("Mikrofon düzeyi", "Microphone level"))
+        .set_value_accesskit(70.0);
+    bench.harness.run();
+    assert_eq!(
+        bench.sent(),
+        [Command::AudioVolume {
+            channel: Channel::Microphone,
+            percent: 70,
+        }]
+    );
+    assert_eq!(bench.harness.state().audio.unwrap().microphone.volume, 70);
+
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click_headset();
+    bench
+        .harness
+        .get_by_label(t("Ses düzeyi", "Volume"))
+        .set_value_accesskit(35.0);
+    bench.harness.run();
+    assert_eq!(
+        bench.sent(),
+        [Command::AudioVolume {
+            channel: Channel::Sound,
+            percent: 35,
+        }]
+    );
+    assert_eq!(bench.harness.state().audio.unwrap().sound.volume, 35);
+}
+
+#[test]
+fn headset_page_explains_when_the_sound_device_is_missing() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    let mut missing = update(with(vec![cobra()]), 0);
+    missing.audio = None;
+    bench.updates.send(missing).unwrap();
+    bench.harness.run();
+    bench.click_headset();
+    bench.harness.get_by_label(t(
+        "Kulaklığın ses aygıtı yok: alıcıyı yeni taktıysan bekle ya da pactl kur.",
+        "The headset's sound device is missing: wait if the receiver was just plugged in, or install pactl.",
+    ));
+    assert!(
+        bench
+            .harness
+            .query_by_label(t("Mikrofon açık", "Microphone on"))
+            .is_none()
+    );
+    assert!(
+        bench
+            .harness
+            .query_by_label(t("Ses açık", "Sound on"))
+            .is_none()
+    );
+}
+
+#[test]
+fn headset_page_stays_usable_when_the_headset_is_off() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    let mut off = update(with(vec![cobra()]), 0);
+    if let Some(headset) = off.headset.as_mut() {
+        headset.battery = None;
+    }
+    bench.updates.send(off).unwrap();
+    bench.harness.run();
+    bench.click_headset();
+    bench.harness.get_by_label(t(
+        "Kulaklık kapalı ya da menzil dışında.",
+        "The headset is off or out of range.",
+    ));
+    bench.click(t("Mikrofon açık", "Microphone on"));
+    assert_eq!(
+        bench.sent(),
+        [Command::AudioMute {
+            channel: Channel::Microphone,
+            muted: true,
+        }]
+    );
+}
+
+#[test]
+fn headset_page_refreshes_while_open_and_other_pages_do_not() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.harness.state_mut().audio_check =
+        Instant::now() - AUDIO_REFRESH - Duration::from_millis(10);
+    bench.harness.run();
+    assert_eq!(bench.sent(), []);
+    bench.click_headset();
+    bench.sent();
+    bench.harness.state_mut().audio_check =
+        Instant::now() - AUDIO_REFRESH - Duration::from_millis(10);
+    bench.harness.run();
+    assert_eq!(bench.sent(), [Command::RefreshHeadset]);
 }
 
 #[test]
@@ -840,6 +1049,13 @@ fn screenshots() {
     shot(&mut bench, "mouse-performance");
     bench.click_headset();
     shot(&mut bench, "headset");
+    bench.click(t("Mikrofon açık", "Microphone on"));
+    shot(&mut bench, "headset-muted-microphone");
+    let mut no_audio = update(with(vec![cobra()]), 0);
+    no_audio.audio = None;
+    bench.updates.send(no_audio).unwrap();
+    bench.harness.run();
+    shot(&mut bench, "headset-no-sound-device");
     bench.click_settings();
     shot(&mut bench, "settings");
 

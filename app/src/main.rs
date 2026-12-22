@@ -1,5 +1,6 @@
 //! Solid Snek: Razer cihazları için pencere ve komut satırı aracı.
 
+mod audio;
 mod daemon;
 mod desk;
 mod gui;

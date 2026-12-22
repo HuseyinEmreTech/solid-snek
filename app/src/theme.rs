@@ -168,6 +168,7 @@ pub fn install(ctx: &egui::Context) {
         visuals.extreme_bg_color = GROUND;
         visuals.weak_text_color = Some(MUTED);
         visuals.selection.bg_fill = INK;
+        visuals.hyperlink_color = INK;
         visuals.selection.stroke = Stroke::new(1.0, INK_ON_LIGHT);
         visuals.slider_trailing_fill = true;
         visuals.handle_shape = egui::style::HandleShape::Circle;

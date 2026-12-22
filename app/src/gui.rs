@@ -9,8 +9,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel}
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
-use eframe::egui::{self, Frame, Id, Margin, Panel, Rect, RichText, Sense, Slider, Ui, vec2};
+use eframe::egui::{
+    self, Frame, Id, Margin, Panel, Rect, RichText, ScrollArea, Sense, Slider, Ui, vec2,
+};
 
+use crate::audio::{self, Channel, Control, HeadsetAudio};
 use crate::daemon::{
     Battery, Client, Command, DaemonMissing, Device, Effect, EffectArgs, Rgb, Settings, Snapshot,
     Zone, ZoneState,
@@ -28,11 +31,13 @@ use widgets::{
 };
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const AUDIO_REFRESH: Duration = Duration::from_secs(2);
 const FRAME: Duration = Duration::from_millis(33);
 /// Pencere kapanırken arka plan sürecinin ışığı devralması için tanınan süre.
 // shortcut: sabit süre; uyuyan fareyle devralma ~2 sn sürüyor, daha yavaş cihazda ışık kısa süre donar.
 const HANDOVER: Duration = Duration::from_secs(4);
 const MARGIN: i8 = 40;
+const SECTION_GAP: f32 = 30.0;
 const TILE_GAP: f32 = 10.0;
 const TILE_WIDTH: std::ops::RangeInclusive<f32> = 68.0..=132.0;
 
@@ -54,6 +59,8 @@ struct Update {
     state: Result<Snapshot, Trouble>,
     /// Alıcı takılıysa kulaklık; okunamadıysa bilinmeyen durum.
     headset: Option<Headset>,
+    /// Ses aygıtı okunamadıysa ya da yoksa `None`.
+    audio: Option<HeadsetAudio>,
     host: Host,
     /// Bu güncellemeden önce çalıştırılan komutların sayısı ve varsa ilk hata.
     commands: usize,
@@ -117,6 +124,7 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
     let mut done = 0;
     let mut error = None;
     let mut headset = None;
+    let mut audio = None;
     let mut headset_read: Option<Instant> = None;
     let mut read_headset = true;
     loop {
@@ -136,12 +144,14 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
         if read_headset || headset_read.is_none_or(|at| now.duration_since(at) >= REFRESH_INTERVAL)
         {
             headset = pairing::headset_status();
+            audio = audio::read().ok().flatten();
             headset_read = Some(Instant::now());
             read_headset = false;
         }
         let update = Update {
             state,
             headset: headset.clone(),
+            audio,
             host: tray::host(),
             commands: std::mem::take(&mut done),
             error: error.take(),
@@ -159,7 +169,10 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
         // Arka arkaya gelen komutlar tek yenilemeyle biter.
         for command in std::iter::once(first).chain(commands.try_iter()) {
             done += 1;
-            if matches!(command, Command::RefreshHeadset) {
+            if matches!(
+                command,
+                Command::RefreshHeadset | Command::AudioMute { .. } | Command::AudioVolume { .. }
+            ) {
                 read_headset = true;
             }
             let result = match (&client, &command) {
@@ -254,6 +267,9 @@ struct App {
     /// İlk yanıt gelene kadar `None`.
     state: Option<Result<Snapshot, Trouble>>,
     headset: Option<Headset>,
+    audio: Option<HeadsetAudio>,
+    /// Kulaklık sayfası açıkken ses aygıtının son okunduğu an.
+    audio_check: Instant,
     host: Host,
     /// Yanıtı beklenen komut sayısı. Beklerken gelen eski durum ekrandakini ezmez.
     waiting: usize,
@@ -300,6 +316,8 @@ impl App {
             updates,
             state: None,
             headset: None,
+            audio: None,
+            audio_check: Instant::now(),
             host: Host::Present,
             waiting: 0,
             missed: false,
@@ -345,6 +363,9 @@ impl App {
             let busy = self.waiting > 0
                 || !self.pending.is_empty()
                 || ctx.input(|input| input.pointer.any_down());
+            if !busy || update.audio.is_none() {
+                self.audio = update.audio;
+            }
             if !busy || self.state.is_none() || update.state.is_err() {
                 self.state = Some(update.state);
                 self.missed = false;
@@ -474,6 +495,7 @@ impl eframe::App for App {
                             self.host,
                             devices,
                             self.headset.as_ref(),
+                            &mut self.pairing,
                             &mut self.tray_action,
                         );
                     });
@@ -585,6 +607,7 @@ impl App {
             && rail_item(ui, self.page == Page::Headset, &title, &hint).clicked()
         {
             self.page = Page::Headset;
+            self.audio_check = Instant::now();
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.set_width(ui.available_width());
@@ -1568,73 +1591,115 @@ impl App {
     }
 
     fn headset_page(&mut self, ui: &mut Ui) {
-        let Some(headset) = &self.headset else {
+        let Some(headset) = self.headset.as_ref() else {
             return;
         };
         let title = short_name(&headset.name).to_owned();
         let status = headset_status(headset);
-        let mut start = false;
-        Frame::new()
-            .inner_margin(Margin::symmetric(MARGIN, 24))
-            .show(ui, |ui| {
-                ui.set_max_width(620.0);
-                ui.label(RichText::new(title).font(theme::display(30.0)));
-                ui.add_space(8.0);
-                ui.label(RichText::new(status).color(theme::MUTED));
-                ui.add_space(22.0);
-                heading(ui, t("Kulaklığı eşleştir", "Pair the headset"));
-                ui.add_space(10.0);
-                for step in [
-                    t(
-                        "1. USB alıcısını bilgisayara tak.",
-                        "1. Plug the USB receiver into the computer.",
-                    ),
-                    t(
-                        "2. Kulaklığı şarj kablosuyla aynı bilgisayara bağla ve aç.",
-                        "2. Connect the headset to the same computer with its charging cable and turn it on.",
-                    ),
-                    t(
-                        "3. Eşleştir'e bas ve bitene kadar kabloyu çıkarma. Yaklaşık 6 saniye sürer.",
-                        "3. Press Pair and keep the cable in until it finishes. It takes about 6 seconds.",
-                    ),
-                ] {
-                    ui.label(step);
-                }
-                ui.add_space(14.0);
-                match &self.pairing {
-                    Pairing::Idle => {}
-                    Pairing::Running(_) => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(t(
-                                "Eşleştiriliyor, kabloyu çıkarma.",
-                                "Pairing, keep the cable in.",
-                            ));
-                        });
-                        return;
+        let mut commands = Vec::new();
+        let mut open_settings = false;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            Frame::new()
+                .inner_margin(Margin::symmetric(MARGIN, 20))
+                .show(ui, |ui| {
+                    ui.set_max_width(720.0);
+                    ui.label(RichText::new(title).font(theme::display(30.0)));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(status).color(theme::MUTED));
+                    ui.add_space(22.0);
+                    if let Some(audio) = self.audio.as_mut() {
+                        audio_section(ui, Channel::Microphone, &mut audio.microphone, &mut commands);
+                        ui.add_space(SECTION_GAP);
+                        audio_section(ui, Channel::Sound, &mut audio.sound, &mut commands);
+                    } else {
+                        hint(
+                            ui,
+                            t(
+                                "Kulaklığın ses aygıtı yok: alıcıyı yeni taktıysan bekle ya da pactl kur.",
+                                "The headset's sound device is missing: wait if the receiver was just plugged in, or install pactl.",
+                            ),
+                        );
                     }
-                    Pairing::Finished(Ok(())) => {
-                        ui.label(RichText::new(pair_sent()).font(theme::bold(15.0)));
-                    }
-                    Pairing::Finished(Err(error)) => {
-                        ui.colored_label(theme::WARNING, error.as_str());
-                    }
-                }
-                ui.add_space(6.0);
-                start = primary(ui, t("Eşleştir", "Pair"));
-            });
-        if start {
-            let (tx, rx) = channel();
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let result = pairing::pair_nari().map_err(|error| format!("{error:#}"));
-                // Pencere kapandıysa sonucu bekleyen kimse yoktur.
-                tx.send(result).ok();
-                ctx.request_repaint();
-            });
-            self.pairing = Pairing::Running(rx);
+                    ui.add_space(SECTION_GAP);
+                    ui.horizontal(|ui| {
+                        hint(
+                            ui,
+                            t("Eşleştirme Ayarlar'da.", "Pairing is in Settings."),
+                        );
+                        if ui.button(t("Ayarlar'ı aç", "Open Settings")).clicked() {
+                            open_settings = true;
+                        }
+                    });
+                });
+        });
+        for command in commands {
+            self.queue(command);
         }
+        if open_settings {
+            self.page = Page::Settings;
+        }
+        if self.audio_check.elapsed() >= AUDIO_REFRESH {
+            self.audio_check = Instant::now();
+            self.queue(Command::RefreshHeadset);
+        }
+        ui.ctx().request_repaint_after(AUDIO_REFRESH);
     }
+}
+
+/// Ses düzeni: başlık, açma/kapama anahtarı (sessize alma) ve düzey kaydırıcısı.
+fn audio_section(
+    ui: &mut Ui,
+    channel: Channel,
+    control: &mut Control,
+    commands: &mut Vec<Command>,
+) {
+    let (title, switch_label, switch_hint, slider_name) = match channel {
+        Channel::Microphone => (
+            t("Mikrofon", "Microphone"),
+            t("Mikrofon açık", "Microphone on"),
+            t(
+                "Kapalıyken seni kimse duymaz.",
+                "When off, no one can hear you.",
+            ),
+            t("Mikrofon düzeyi", "Microphone level"),
+        ),
+        Channel::Sound => (
+            t("Ses", "Sound"),
+            t("Ses açık", "Sound on"),
+            t(
+                "Kapalıyken kulaklık ses çıkarmaz.",
+                "When off, the headset makes no sound.",
+            ),
+            t("Ses düzeyi", "Volume"),
+        ),
+    };
+    heading(ui, title);
+    ui.add_space(4.0);
+    let mut on = !control.muted;
+    if switch_row(ui, &mut on, switch_label, switch_hint).changed() {
+        control.muted = !on;
+        commands.push(Command::AudioMute {
+            channel,
+            muted: control.muted,
+        });
+    }
+    ui.add_space(4.0);
+    let level =
+        Slider::new(&mut control.volume, 0..=100).custom_formatter(|value, _| percent_text(value));
+    if slider(ui, level, slider_name) {
+        commands.push(Command::AudioVolume {
+            channel,
+            percent: control.volume,
+        });
+    }
+}
+
+/// Ayarlar sayfasındaki anahtarlar gibi yazısı başlıklarla aynı hizada başlar.
+fn switch_row(ui: &mut Ui, on: &mut bool, label: &str, hint: &str) -> egui::Response {
+    Frame::new()
+        .outer_margin(Margin::symmetric(-12, 0))
+        .show(ui, |ui| switch(ui, on, label, hint))
+        .inner
 }
 
 fn short_name(name: &str) -> &str {

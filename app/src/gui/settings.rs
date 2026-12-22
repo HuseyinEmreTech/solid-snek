@@ -3,10 +3,10 @@
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
-use eframe::egui::{Frame, Margin, Response, ScrollArea, Ui};
+use eframe::egui::{Frame, Margin, Response, RichText, ScrollArea, Ui};
 
-use super::MARGIN;
 use super::widgets::{self, chip, heading, hint, primary};
+use super::{MARGIN, Pairing, pair_sent};
 use crate::daemon::{Command, Device};
 use crate::lang::{Language, fill, set as set_lang, t};
 use crate::pairing::{HEADSET_ID, Headset};
@@ -22,12 +22,18 @@ pub enum Action {
     Finished(Result<(), String>),
 }
 
+struct State<'a> {
+    pairing: &'a mut Pairing,
+    action: &'a mut Action,
+}
+
 pub fn page(
     ui: &mut Ui,
     preferences: &mut Preferences,
     host: Host,
     devices: &[Device],
     headset: Option<&Headset>,
+    pairing: &mut Pairing,
     action: &mut Action,
 ) -> Vec<Command> {
     let mut commands = Vec::new();
@@ -36,13 +42,14 @@ pub fn page(
             .inner_margin(Margin::symmetric(MARGIN, 20))
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(720.0));
+                let mut state = State { pairing, action };
                 sections(
                     ui,
                     preferences,
                     host,
                     devices,
                     headset,
-                    action,
+                    &mut state,
                     &mut commands,
                 );
             });
@@ -56,9 +63,11 @@ fn sections(
     host: Host,
     devices: &[Device],
     headset: Option<&Headset>,
-    action: &mut Action,
+    state: &mut State<'_>,
     commands: &mut Vec<Command>,
 ) {
+    let pairing = &mut *state.pairing;
+    let action = &mut *state.action;
     heading(ui, t("Dil", "Language"));
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
@@ -238,6 +247,61 @@ fn sections(
     }
     ui.add_space(SECTION_GAP);
 
+    if headset.is_some() {
+        heading(ui, t("Kulaklık eşleştirme", "Headset pairing"));
+        ui.add_space(10.0);
+        for step in [
+            t(
+                "1. USB alıcısını bilgisayara tak.",
+                "1. Plug the USB receiver into the computer.",
+            ),
+            t(
+                "2. Kulaklığı şarj kablosuyla aynı bilgisayara bağla ve aç.",
+                "2. Connect the headset to the same computer with its charging cable and turn it on.",
+            ),
+            t(
+                "3. Eşleştir'e bas ve bitene kadar kabloyu çıkarma. Yaklaşık 6 saniye sürer.",
+                "3. Press Pair and keep the cable in until it finishes. It takes about 6 seconds.",
+            ),
+        ] {
+            ui.label(step);
+        }
+        ui.add_space(14.0);
+        match &*pairing {
+            Pairing::Idle => {}
+            Pairing::Running(_) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(t(
+                        "Eşleştiriliyor, kabloyu çıkarma.",
+                        "Pairing, keep the cable in.",
+                    ));
+                });
+            }
+            Pairing::Finished(Ok(())) => {
+                ui.label(RichText::new(pair_sent()).font(theme::bold(15.0)));
+            }
+            Pairing::Finished(Err(error)) => {
+                ui.colored_label(theme::WARNING, error.as_str());
+            }
+        }
+        if !matches!(&*pairing, Pairing::Running(_)) {
+            ui.add_space(6.0);
+            if primary(ui, t("Eşleştir", "Pair")) {
+                let (tx, rx) = channel();
+                let ctx = ui.ctx().clone();
+                thread::spawn(move || {
+                    let result = crate::pairing::pair_nari().map_err(|error| format!("{error:#}"));
+                    // Pencere kapandıysa sonucu bekleyen kimse yoktur.
+                    tx.send(result).ok();
+                    ctx.request_repaint();
+                });
+                *pairing = Pairing::Running(rx);
+            }
+        }
+        ui.add_space(SECTION_GAP);
+    }
+
     heading(ui, t("Hakkında", "About"));
     ui.label(fill(
         t("Sürüm {}", "Version {}"),
@@ -249,6 +313,14 @@ fn sections(
             "Solid Snek bağımsız bir yazılımdır, Razer ile bağlantısı yoktur.",
             "Solid Snek is independent software and is not affiliated with Razer.",
         ),
+    );
+    ui.add_space(4.0);
+    ui.hyperlink_to(
+        t(
+            "HuseyinEmreTech tarafından yapıldı",
+            "Made by HuseyinEmreTech",
+        ),
+        "https://github.com/HuseyinEmreTech/solid-snek",
     );
 }
 
