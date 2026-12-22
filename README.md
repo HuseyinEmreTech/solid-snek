@@ -17,6 +17,9 @@
 - **See it first.** The screen shows your own keyboard in the colors it is about to get.
 - **Per-key colors.** Paint keys with a brush.
 - **Mouse and keyboard settings.** DPI stages, polling rate, sleep time, low battery warning and game mode.
+- **More lights.** Charging states, ARGB controllers with per-channel brightness and LED counts, three-color breathing, blinking, plain on and pulsate effects, charging color and the logo switch.
+- **More device controls.** Macro light, scroll wheel mode, acceleration and smart reel, typing/gaming key response, profile LEDs, HyperPolling receiver lights and mouse pairing, and mug holder status.
+- **Service settings.** Turn lights off with the screensaver, restore them at startup, turn them off on shutdown, and restart the service from Settings. Device details show serial, firmware, USB id and driver version.
 - **Battery in the tray.** Each device has its own icon and percentage. You choose which ones it shows.
 - **Nari headsets.** Battery level, microphone and volume, and pairing with the USB receiver.
 - **Seiren microphones.** Mute and level for the USB microphone.
