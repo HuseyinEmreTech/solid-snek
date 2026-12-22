@@ -2,6 +2,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 
 use super::*;
 use crate::daemon::{Dpi, DpiStages, PollRate, Setting};
+use crate::driver::{Distro, DriverState, GroupState, RepairOutcome, Setup};
 use crate::lang::Language;
 
 const BLUE: Rgb = Rgb([0, 0, 255]);
@@ -96,10 +97,20 @@ impl Bench {
     }
 
     fn sized(state: Result<Snapshot, Trouble>, size: [f32; 2]) -> Self {
+        Self::from_update(update(state, 0), size)
+    }
+
+    fn with_setup(state: Result<Snapshot, Trouble>, setup: Setup) -> Self {
+        let mut update = update(state, 0);
+        update.setup = Some(setup);
+        Self::from_update(update, [1180.0, 760.0])
+    }
+
+    fn from_update(update: Update, size: [f32; 2]) -> Self {
         let (command_tx, commands) = channel();
         let (updates, update_rx) = channel();
         let (stream, shows) = channel();
-        updates.send(update(state, 0)).unwrap();
+        updates.send(update).unwrap();
         let mut harness = Harness::builder().with_size(size).build_eframe(|cc| {
             App::new(
                 &cc.egui_ctx,
@@ -126,6 +137,28 @@ impl Bench {
 
     fn sent(&self) -> Vec<Command> {
         self.commands.try_iter().collect()
+    }
+
+    fn wait_repair(&mut self) {
+        for _ in 0..200 {
+            self.harness.run();
+            if !matches!(self.harness.state().repair, RepairState::Running(_)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("repair did not finish");
+    }
+
+    fn wait_join(&mut self) {
+        for _ in 0..200 {
+            self.harness.run();
+            if !matches!(self.harness.state().join, JoinState::Running(_)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("join did not finish");
     }
 
     fn click_settings(&mut self) {
@@ -157,9 +190,29 @@ fn headset_audio() -> Option<HeadsetAudio> {
     })
 }
 
+fn fine_setup() -> Setup {
+    setup_state(DriverState::Ready, GroupState::Fine)
+}
+
+fn setup_state(driver: DriverState, group: GroupState) -> Setup {
+    Setup {
+        driver,
+        group,
+        pkexec: true,
+        distro: Distro::Other,
+    }
+}
+
+fn not_built() -> DriverState {
+    DriverState::NotBuilt {
+        kernel: "6.12.1-test".into(),
+    }
+}
+
 fn update(state: Result<Snapshot, Trouble>, commands: usize) -> Update {
     Update {
         state: Some(state),
+        setup: Some(fine_setup()),
         headset: Some(Headset {
             name: "Razer Nari Essential".into(),
             battery: Some(Battery {
@@ -619,6 +672,196 @@ fn no_device_explains_what_to_check() {
 }
 
 #[test]
+fn a_working_computer_never_shows_the_setup_page() {
+    let bench = Bench::new(with(vec![cobra()]));
+    beat(
+        &bench,
+        t(
+            "Önce Razer sürücüsünü kur",
+            "Install the Razer driver first",
+        ),
+    );
+    beat(
+        &bench,
+        t(
+            "Sürücü yeni çekirdek için yeniden derlenmeli",
+            "The driver must be rebuilt for the new kernel",
+        ),
+    );
+    let bench = Bench::new(Err(Trouble::NoDaemon));
+    bench.harness.get_by_label(t(
+        "Işık servisi çalışmıyor",
+        "The lighting service is not running",
+    ));
+    let bench = Bench::new(with(Vec::new()));
+    bench
+        .harness
+        .get_by_label(t("Razer cihazı bulunamadı", "No Razer device found"));
+}
+
+fn beat(bench: &Bench, label: &str) {
+    assert!(bench.harness.query_by_label(label).is_none(), "{label}");
+}
+
+#[test]
+fn missing_driver_page_opens_instructions_and_can_retry() {
+    let mut bench = Bench::with_setup(
+        Err(Trouble::NoDaemon),
+        setup_state(DriverState::Missing, GroupState::Fine),
+    );
+    bench.harness.get_by_label(t(
+        "Önce Razer sürücüsünü kur",
+        "Install the Razer driver first",
+    ));
+    bench
+        .harness
+        .get_by_label(t("Kurulum sayfasını aç", "Open install page"));
+    bench.click(t("Yeniden dene", "Try again"));
+    assert_eq!(bench.sent(), [Command::Refresh]);
+}
+
+#[test]
+fn not_built_page_runs_repair_and_shows_its_outcome() {
+    let mut bench = Bench::with_setup(
+        Err(Trouble::NoDaemon),
+        setup_state(not_built(), GroupState::Fine),
+    );
+    bench.harness.get_by_label(t(
+        "Sürücü yeni çekirdek için yeniden derlenmeli",
+        "The driver must be rebuilt for the new kernel",
+    ));
+    bench.harness.get_by_label(t("Onar", "Repair"));
+    bench.harness.state_mut().run_repair = || RepairOutcome::NotAuthorised;
+    bench.click(t("Onar", "Repair"));
+    bench.wait_repair();
+    bench.harness.get_by_label(t(
+        "Onarılmadı: parola verilmedi.",
+        "Not repaired: the password was not given.",
+    ));
+    assert!(bench.sent().contains(&Command::Refresh));
+}
+
+#[test]
+fn not_built_without_pkexec_shows_sudo_commands_to_copy() {
+    let mut setup = setup_state(not_built(), GroupState::Fine);
+    setup.pkexec = false;
+    let bench = Bench::with_setup(Err(Trouble::NoDaemon), setup);
+    assert!(bench.harness.query_by_label(t("Onar", "Repair")).is_none());
+    bench.harness.get_by_label(driver::REPAIR_SUDO);
+    bench.harness.get_by_label(driver::RESTART_TEXT);
+    bench.harness.get_by_label(t(
+        "Bu komutları uçbirimde çalıştır:",
+        "Run these commands in a terminal:",
+    ));
+}
+
+#[test]
+fn headers_missing_shows_the_distribution_command() {
+    let mut setup = setup_state(not_built(), GroupState::Fine);
+    setup.distro = Distro::Fedora;
+    let mut bench = Bench::with_setup(Err(Trouble::NoDaemon), setup);
+    bench.harness.state_mut().repair = RepairState::Finished(RepairOutcome::HeadersMissing);
+    bench.harness.run();
+    bench.harness.get_by_label(t(
+        "Çekirdek başlıkları eksik olabilir. Önce şunu kur:",
+        "The kernel headers are probably missing. Install them first:",
+    ));
+    bench
+        .harness
+        .get_by_label("sudo dnf install kernel-devel-$(uname -r)");
+    bench.harness.get_by_label(t("Kopyala", "Copy"));
+
+    let mut setup = setup_state(not_built(), GroupState::Fine);
+    setup.distro = Distro::Ubuntu;
+    let mut bench = Bench::with_setup(Err(Trouble::NoDaemon), setup);
+    bench.harness.state_mut().repair = RepairState::Finished(RepairOutcome::HeadersMissing);
+    bench.harness.run();
+    bench
+        .harness
+        .get_by_label("sudo apt install linux-headers-$(uname -r)");
+}
+
+#[test]
+fn secure_boot_outcome_links_to_signing_and_firmware() {
+    let mut bench = Bench::with_setup(
+        Err(Trouble::NoDaemon),
+        setup_state(not_built(), GroupState::Fine),
+    );
+    bench.harness.state_mut().repair = RepairState::Finished(RepairOutcome::SecureBoot);
+    bench.harness.run();
+    bench.harness.get_by_label(t(
+        "Secure Boot sürücüyü engelliyor",
+        "Secure Boot blocks the driver",
+    ));
+    bench
+        .harness
+        .get_by_label(t("Sürücüyü imzala", "Sign the driver"));
+    bench.harness.get_by_label(t(
+        "Secure Boot'u kapatmak için bilgisayarı yeniden başlatıp bellenim ayarlarına gir.",
+        "To turn Secure Boot off, restart into the firmware settings.",
+    ));
+}
+
+#[test]
+fn failed_repair_shows_the_last_error_lines() {
+    let mut bench = Bench::with_setup(
+        Err(Trouble::NoDaemon),
+        setup_state(not_built(), GroupState::Fine),
+    );
+    bench.harness.state_mut().repair =
+        RepairState::Finished(RepairOutcome::Failed("dkms: bir hata".into()));
+    bench.harness.run();
+    bench.harness.get_by_label("dkms: bir hata");
+}
+
+#[test]
+fn not_in_group_page_adds_the_user_and_asks_for_a_new_login() {
+    let mut bench = Bench::with_setup(
+        Err(Trouble::NoDaemon),
+        setup_state(DriverState::Ready, GroupState::NotInGroup),
+    );
+    bench.harness.get_by_label(t(
+        "Kullanıcın Razer cihazlarını henüz kullanamaz",
+        "Your user may not use Razer devices yet",
+    ));
+    bench.harness.state_mut().run_join = || Ok(());
+    bench.click(t("Gruba ekle", "Add to group"));
+    bench.wait_join();
+    bench.harness.get_by_label(t(
+        "Bilgisayarı bir kez yeniden başlat (ya da oturumu kapatıp yeniden aç).",
+        "Restart the computer (or log out and in) once.",
+    ));
+    assert!(bench.sent().contains(&Command::Refresh));
+}
+
+#[test]
+fn not_in_group_without_pkexec_shows_the_sudo_command() {
+    let mut setup = setup_state(DriverState::Ready, GroupState::NotInGroup);
+    setup.pkexec = false;
+    let bench = Bench::with_setup(Err(Trouble::NoDaemon), setup);
+    assert!(
+        bench
+            .harness
+            .query_by_label(t("Gruba ekle", "Add to group"))
+            .is_none()
+    );
+    bench.harness.get_by_label(driver::GROUP_SUDO);
+}
+
+#[test]
+fn needing_login_only_explains_to_restart() {
+    let bench = Bench::with_setup(
+        Err(Trouble::NoDaemon),
+        setup_state(DriverState::Ready, GroupState::NeedsLogin),
+    );
+    bench.harness.get_by_label(t(
+        "Bilgisayarı bir kez yeniden başlat (ya da oturumu kapatıp yeniden aç).",
+        "Restart the computer (or log out and in) once.",
+    ));
+    assert!(bench.harness.query_by_label(t("Onar", "Repair")).is_none());
+}
+
+#[test]
 fn pairing_error_is_shown_and_can_be_retried() {
     let mut bench = Bench::new(with(vec![cobra()]));
     bench.click_settings();
@@ -1001,6 +1244,20 @@ fn background_plays_only_when_enabled_unattended_and_moving() {
     assert!(!tray::should_play(true, false, still.as_ref()));
 }
 
+fn setup_bench(setup: Setup, repair: RepairState, join: JoinState, size: [f32; 2]) -> Bench {
+    let mut update = update(Err(Trouble::NoDaemon), 0);
+    update.setup = Some(setup);
+    let mut bench = Bench::from_update(update, size);
+    bench.harness.state_mut().repair = repair;
+    bench.harness.state_mut().join = join;
+    if matches!(bench.harness.state().repair, RepairState::Running(_)) {
+        bench.harness.run_steps(2);
+    } else {
+        bench.harness.run();
+    }
+    bench
+}
+
 /// Görünümü elle kontrol etmek için: `cargo test screenshots -- --ignored`
 /// Başka dil için başına `SNEK_TEST_LANG=ar` (ya da `hi`, `bn`, `zh`, `ru` …) eklenir.
 #[test]
@@ -1017,6 +1274,11 @@ fn screenshots() {
     std::fs::create_dir_all(&dir).unwrap();
     let shot = |bench: &mut Bench, name: &str| {
         bench.harness.run();
+        let image = bench.harness.render().unwrap();
+        image.save(dir.join(name).with_extension("png")).unwrap();
+    };
+    let shot_running = |bench: &mut Bench, name: &str| {
+        bench.harness.run_steps(2);
         let image = bench.harness.render().unwrap();
         image.save(dir.join(name).with_extension("png")).unwrap();
     };
@@ -1076,4 +1338,57 @@ fn screenshots() {
     shot(&mut bench, "no-daemon");
     let mut bench = Bench::new(with(Vec::new()));
     shot(&mut bench, "no-device");
+
+    for (suffix, size) in [("", [1180.0, 760.0]), ("-small-window", [900.0, 620.0])] {
+        let mut bench = setup_bench(
+            setup_state(DriverState::Missing, GroupState::Fine),
+            RepairState::Idle,
+            JoinState::Idle,
+            size,
+        );
+        shot(&mut bench, &format!("setup-missing{suffix}"));
+
+        let built = || setup_state(not_built(), GroupState::Fine);
+        let mut bench = setup_bench(built(), RepairState::Idle, JoinState::Idle, size);
+        shot(&mut bench, &format!("setup-not-built{suffix}"));
+
+        let (tx, rx) = channel();
+        let mut bench = setup_bench(built(), RepairState::Running(rx), JoinState::Idle, size);
+        std::mem::forget(tx);
+        shot_running(&mut bench, &format!("setup-repairing{suffix}"));
+
+        let mut headers = built();
+        headers.distro = Distro::Fedora;
+        let mut bench = setup_bench(
+            headers,
+            RepairState::Finished(RepairOutcome::HeadersMissing),
+            JoinState::Idle,
+            size,
+        );
+        shot(&mut bench, &format!("setup-headers{suffix}"));
+
+        let mut bench = setup_bench(
+            built(),
+            RepairState::Finished(RepairOutcome::SecureBoot),
+            JoinState::Idle,
+            size,
+        );
+        shot(&mut bench, &format!("setup-secure-boot{suffix}"));
+
+        let mut bench = setup_bench(
+            setup_state(DriverState::Ready, GroupState::NotInGroup),
+            RepairState::Idle,
+            JoinState::Idle,
+            size,
+        );
+        shot(&mut bench, &format!("setup-not-in-group{suffix}"));
+
+        let mut bench = setup_bench(
+            setup_state(DriverState::Ready, GroupState::NeedsLogin),
+            RepairState::Idle,
+            JoinState::Idle,
+            size,
+        );
+        shot(&mut bench, &format!("setup-needs-login{suffix}"));
+    }
 }

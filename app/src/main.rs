@@ -3,6 +3,7 @@
 mod audio;
 mod daemon;
 mod desk;
+mod driver;
 mod gui;
 mod keys;
 mod lang;

@@ -19,6 +19,7 @@ use crate::daemon::{
     Zone, ZoneState,
 };
 use crate::desk::{self, Desk, Item, Scene, Show, Tempo, effect_command};
+use crate::driver::{self, DriverState, GroupState, RepairOutcome, Setup};
 use crate::keys::{KeyColors, Keyboard};
 use crate::lang::{fill, set as set_lang, t};
 use crate::pairing::{self, Headset};
@@ -58,6 +59,8 @@ enum Trouble {
 struct Update {
     /// Yalnızca ses okunduysa `None`; cihazların son bilinen durumu geçerlidir.
     state: Option<Result<Snapshot, Trouble>>,
+    /// Yalnızca ses okunduysa `None`; önceki kurulum durumu geçerlidir.
+    setup: Option<Setup>,
     /// Alıcı takılıysa kulaklık; okunamadıysa bilinmeyen durum.
     headset: Option<Headset>,
     /// Ses aygıtı okunamadıysa ya da yoksa `None`.
@@ -121,6 +124,14 @@ pub fn run(preferences: Preferences) -> Result<()> {
     result
 }
 
+fn trouble(error: &anyhow::Error) -> Trouble {
+    if error.is::<DaemonMissing>() {
+        Trouble::NoDaemon
+    } else {
+        Trouble::Other(format!("{error:#}"))
+    }
+}
+
 fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Context) {
     let mut done = 0;
     let mut error = None;
@@ -132,20 +143,15 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
     let due = |read: Option<Instant>| read.is_none_or(|at| at.elapsed() >= REFRESH_INTERVAL);
     loop {
         let client = Client::connect();
+        let mut setup = None;
         // Ses sık okunur; kablosuz cihazları her seferinde uyandırmak pillerini harcar.
         let state = (!only_audio || due(devices_read)).then(|| {
             devices_read = Some(Instant::now());
+            setup = Some(driver::check());
             match &client {
-                Ok(client) => client.snapshot(),
-                Err(error) => Err(anyhow!("{error:#}")),
+                Ok(client) => client.snapshot().map_err(|error| trouble(&error)),
+                Err(error) => Err(trouble(error)),
             }
-            .map_err(|error| {
-                if error.is::<DaemonMissing>() {
-                    Trouble::NoDaemon
-                } else {
-                    Trouble::Other(format!("{error:#}"))
-                }
-            })
         });
         if read_headset || due(headset_read) {
             headset = pairing::headset_status();
@@ -155,6 +161,7 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
         let audio = headset.as_ref().and_then(|_| audio::read().ok().flatten());
         let update = Update {
             state,
+            setup,
             headset: headset.clone(),
             audio,
             host: tray::host(),
@@ -184,6 +191,8 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
             }
             let result = match (&client, &command) {
                 (_, Command::SavePreferences(preferences)) => tray::apply(preferences),
+                (_, Command::StartDaemon) => crate::daemon::start_daemon(),
+                (_, Command::Refresh) => Ok(()),
                 (Ok(client), _) => client.run(&command),
                 (Err(error), _) => Err(anyhow!("{error:#}")),
             }
@@ -199,6 +208,18 @@ enum Pairing {
     Idle,
     Running(Receiver<Result<(), String>>),
     Finished(Result<(), String>),
+}
+
+enum RepairState {
+    Idle,
+    Running(Receiver<RepairOutcome>),
+    Finished(RepairOutcome),
+}
+
+enum JoinState {
+    Idle,
+    Running(Receiver<Result<(), String>>),
+    Failed(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -273,6 +294,7 @@ struct App {
     updates: Receiver<Update>,
     /// İlk yanıt gelene kadar `None`.
     state: Option<Result<Snapshot, Trouble>>,
+    setup: Option<Setup>,
     headset: Option<Headset>,
     audio: Option<HeadsetAudio>,
     /// Kulaklık sayfası açıkken ses aygıtının son okunduğu an.
@@ -290,6 +312,11 @@ struct App {
     tab: Tab,
     brush: Rgb,
     pairing: Pairing,
+    repair: RepairState,
+    join: JoinState,
+    /// Testler komut çalıştırmadan sonucu belirleyebilsin diye; üretimde gerçek komutlar.
+    run_repair: fn() -> RepairOutcome,
+    run_join: fn() -> Result<(), String>,
     page: Page,
     preferences: Preferences,
     tray_action: settings::Action,
@@ -322,6 +349,7 @@ impl App {
             commands,
             updates,
             state: None,
+            setup: None,
             headset: None,
             audio: None,
             audio_check: Instant::now(),
@@ -335,6 +363,10 @@ impl App {
             tab: Tab::Light,
             brush: Rgb([0xFF, 0x2E, 0x63]),
             pairing: Pairing::Idle,
+            repair: RepairState::Idle,
+            join: JoinState::Idle,
+            run_repair: driver::repair,
+            run_join: driver::add_to_group,
             page: Page::Device,
             preferences,
             tray_action: settings::Action::Idle,
@@ -360,6 +392,9 @@ impl App {
             self.waiting = self.waiting.saturating_sub(update.commands);
             self.headset = update.headset;
             self.host = update.host;
+            if let Some(setup) = update.setup {
+                self.setup = Some(setup);
+            }
             if self.page == Page::Headset && self.headset.is_none() {
                 self.page = Page::Device;
             }
@@ -470,6 +505,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive_pairing();
+        self.receive_setup();
         self.receive_tray_action();
         // Sayfalar hem duruma hem uygulamaya yazdığı için durum geçici olarak dışarı alınır.
         let mut state = self.state.take();
@@ -528,8 +564,16 @@ impl eframe::App for App {
                             ),
                             |_| {},
                         ),
-                        Some(Err(trouble)) => self.trouble_page(ui, trouble),
-                        Some(Ok(snapshot)) => self.device_page(ui, snapshot),
+                        Some(result) => {
+                            if self.setup_needed(result) {
+                                self.setup_page(ui);
+                            } else {
+                                match result {
+                                    Err(trouble) => self.trouble_page(ui, trouble),
+                                    Ok(snapshot) => self.device_page(ui, snapshot),
+                                }
+                            }
+                        }
                     });
             }
         }
@@ -642,6 +686,343 @@ impl App {
                 }
             }
         });
+    }
+
+    fn setup_needed(&self, state: &Result<Snapshot, Trouble>) -> bool {
+        let Some(setup) = &self.setup else {
+            return false;
+        };
+        if matches!(
+            &self.repair,
+            RepairState::Finished(outcome) if *outcome != RepairOutcome::Fixed
+        ) {
+            return true;
+        }
+        if setup.driver != DriverState::Ready {
+            return true;
+        }
+        matches!(state, Err(Trouble::NoDaemon)) && setup.group != GroupState::Fine
+    }
+
+    fn receive_setup(&mut self) {
+        if let RepairState::Running(receiver) = &self.repair {
+            match receiver.try_recv() {
+                Ok(outcome) => {
+                    if outcome == RepairOutcome::Fixed
+                        && let Some(setup) = &mut self.setup
+                    {
+                        setup.driver = DriverState::Ready;
+                    }
+                    self.repair = RepairState::Finished(outcome);
+                    self.queue(Command::Refresh);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    let message = t("tamir yarıda kesildi", "repair was interrupted");
+                    self.repair = RepairState::Finished(RepairOutcome::Failed(message.into()));
+                }
+            }
+        }
+        if let JoinState::Running(receiver) = &self.join {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    match result {
+                        Ok(()) => {
+                            if let Some(setup) = &mut self.setup {
+                                setup.group = GroupState::NeedsLogin;
+                            }
+                            self.join = JoinState::Idle;
+                        }
+                        Err(message) => self.join = JoinState::Failed(message),
+                    }
+                    self.queue(Command::Refresh);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    let message = t("grup işlemi yarıda kesildi", "group action was interrupted");
+                    self.join = JoinState::Failed(message.into());
+                }
+            }
+        }
+    }
+
+    fn setup_page(&mut self, ui: &mut Ui) {
+        let Some(setup) = self.setup.clone() else {
+            return;
+        };
+        if matches!(
+            &self.repair,
+            RepairState::Finished(RepairOutcome::SecureBoot)
+        ) {
+            self.secure_boot_page(ui);
+            return;
+        }
+        match setup.driver {
+            DriverState::Missing => self.missing_page(ui, &setup),
+            DriverState::NotBuilt { .. } => self.not_built_page(ui, &setup),
+            DriverState::Ready => match setup.group {
+                GroupState::NotInGroup => self.not_in_group_page(ui, &setup),
+                GroupState::NeedsLogin => self.needs_login_page(ui),
+                GroupState::Fine => self.not_built_page(ui, &setup),
+            },
+        }
+    }
+
+    fn missing_page(&mut self, ui: &mut Ui, setup: &Setup) {
+        let mut commands = Vec::new();
+        let steps = [
+            t(
+                "1. Sürücüyü sayfadaki adımlarla kur.",
+                "1. Install the driver with the steps on that page.",
+            ),
+            t("2. Bilgisayarı yeniden başlat.", "2. Restart the computer."),
+            t("3. Solid Snek'i yeniden aç.", "3. Open Solid Snek again."),
+        ];
+        let link = setup.distro.download_link();
+        message_page(
+            ui,
+            t(
+                "Önce Razer sürücüsünü kur",
+                "Install the Razer driver first",
+            ),
+            t(
+                "Solid Snek cihazlarla OpenRazer'in ücretsiz sürücüsü üzerinden konuşur. Sürücü bu bilgisayarda yok.",
+                "Solid Snek talks to devices through OpenRazer's free driver, and it is not on this computer.",
+            ),
+            |ui| {
+                for step in steps {
+                    ui.label(step);
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if primary(ui, t("Kurulum sayfasını aç", "Open install page")) {
+                        open_link(link);
+                    }
+                    if ui.button(t("Yeniden dene", "Try again")).clicked() {
+                        commands.push(Command::Refresh);
+                    }
+                });
+            },
+        );
+        for command in commands {
+            self.queue(command);
+        }
+    }
+
+    fn not_built_page(&mut self, ui: &mut Ui, setup: &Setup) {
+        let mut commands = Vec::new();
+        let mut start_repair = false;
+        let mut reset_repair = false;
+        let running = matches!(self.repair, RepairState::Running(_));
+        let outcome = match &self.repair {
+            RepairState::Finished(outcome) => Some(outcome.clone()),
+            _ => None,
+        };
+        let pkexec = setup.pkexec;
+        let headers = setup.distro.headers_command();
+        let ctx = ui.ctx().clone();
+        message_page(
+            ui,
+            t(
+                "Sürücü yeni çekirdek için yeniden derlenmeli",
+                "The driver must be rebuilt for the new kernel",
+            ),
+            t(
+                "Sürücü kurulu ama çalışan çekirdek için derlenmemiş. Onar düğmesi onu yeniden derler.",
+                "The driver is installed but not built for the running kernel. Repair rebuilds it.",
+            ),
+            |ui| {
+                if running {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(t(
+                            "Parola penceresi açılacak.",
+                            "A password window will open.",
+                        ));
+                    });
+                }
+                match &outcome {
+                    Some(RepairOutcome::NotAuthorised) => hint(
+                        ui,
+                        t(
+                            "Onarılmadı: parola verilmedi.",
+                            "Not repaired: the password was not given.",
+                        ),
+                    ),
+                    Some(RepairOutcome::HeadersMissing) => {
+                        ui.label(t(
+                            "Çekirdek başlıkları eksik olabilir. Önce şunu kur:",
+                            "The kernel headers are probably missing. Install them first:",
+                        ));
+                        if let Some(command) = headers {
+                            copy_command(ui, command);
+                        }
+                    }
+                    Some(RepairOutcome::Failed(error)) if !error.is_empty() => {
+                        ui.colored_label(theme::WARNING, error);
+                    }
+                    _ => {}
+                }
+                if !running {
+                    if pkexec {
+                        ui.horizontal(|ui| {
+                            if primary(ui, t("Onar", "Repair")) {
+                                start_repair = true;
+                            }
+                            if ui.button(t("Yeniden dene", "Try again")).clicked() {
+                                reset_repair = true;
+                                commands.push(Command::Refresh);
+                            }
+                        });
+                    } else {
+                        ui.label(t(
+                            "Bu komutları uçbirimde çalıştır:",
+                            "Run these commands in a terminal:",
+                        ));
+                        copy_command(ui, driver::REPAIR_SUDO);
+                        copy_command(ui, driver::RESTART_TEXT);
+                        if ui.button(t("Yeniden dene", "Try again")).clicked() {
+                            commands.push(Command::Refresh);
+                        }
+                    }
+                }
+            },
+        );
+        if start_repair {
+            let (tx, rx) = channel();
+            let run = self.run_repair;
+            std::thread::spawn(move || {
+                let outcome = run();
+                tx.send(outcome).ok();
+                ctx.request_repaint();
+            });
+            self.repair = RepairState::Running(rx);
+        }
+        if reset_repair {
+            self.repair = RepairState::Idle;
+        }
+        for command in commands {
+            self.queue(command);
+        }
+    }
+
+    fn secure_boot_page(&mut self, ui: &mut Ui) {
+        let mut reset_repair = false;
+        message_page(
+            ui,
+            t(
+                "Secure Boot sürücüyü engelliyor",
+                "Secure Boot blocks the driver",
+            ),
+            t(
+                "Secure Boot imzasız sürücünün yüklenmesini engelliyor. Sürücüyü imzala ya da bellenim ayarlarından Secure Boot'u kapat.",
+                "Secure Boot stops the unsigned driver from loading. Sign the driver or turn Secure Boot off in the firmware settings.",
+            ),
+            |ui| {
+                ui.hyperlink_to(
+                    t("Sürücüyü imzala", "Sign the driver"),
+                    driver::SIGNING_PAGE,
+                );
+                ui.add_space(6.0);
+                ui.label(t(
+                    "Secure Boot'u kapatmak için bilgisayarı yeniden başlatıp bellenim ayarlarına gir.",
+                    "To turn Secure Boot off, restart into the firmware settings.",
+                ));
+                ui.add_space(8.0);
+                if ui.button(t("Yeniden dene", "Try again")).clicked() {
+                    reset_repair = true;
+                }
+            },
+        );
+        if reset_repair {
+            self.repair = RepairState::Idle;
+            self.queue(Command::Refresh);
+        }
+    }
+
+    fn not_in_group_page(&mut self, ui: &mut Ui, setup: &Setup) {
+        let mut commands = Vec::new();
+        let mut start_join = false;
+        let running = matches!(self.join, JoinState::Running(_));
+        let failed = match &self.join {
+            JoinState::Failed(error) => Some(error.clone()),
+            _ => None,
+        };
+        let pkexec = setup.pkexec;
+        let ctx = ui.ctx().clone();
+        message_page(
+            ui,
+            t(
+                "Kullanıcın Razer cihazlarını henüz kullanamaz",
+                "Your user may not use Razer devices yet",
+            ),
+            t(
+                "Cihaz izni için kullanıcının plugdev grubunda olması gerekir.",
+                "Devices need your user to be in the plugdev group.",
+            ),
+            |ui| {
+                if let Some(error) = &failed
+                    && !error.is_empty()
+                {
+                    ui.colored_label(theme::WARNING, error);
+                }
+                if running {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(t(
+                            "Parola penceresi açılacak.",
+                            "A password window will open.",
+                        ));
+                    });
+                }
+                if !running {
+                    if pkexec {
+                        ui.horizontal(|ui| {
+                            if primary(ui, t("Gruba ekle", "Add to group")) {
+                                start_join = true;
+                            }
+                            if ui.button(t("Yeniden dene", "Try again")).clicked() {
+                                commands.push(Command::Refresh);
+                            }
+                        });
+                    } else {
+                        ui.label(t(
+                            "Bu komutu uçbirimde çalıştır:",
+                            "Run this command in a terminal:",
+                        ));
+                        copy_command(ui, driver::GROUP_SUDO);
+                        if ui.button(t("Yeniden dene", "Try again")).clicked() {
+                            commands.push(Command::Refresh);
+                        }
+                    }
+                }
+            },
+        );
+        if start_join {
+            let (tx, rx) = channel();
+            let run = self.run_join;
+            std::thread::spawn(move || {
+                let result = run();
+                tx.send(result).ok();
+                ctx.request_repaint();
+            });
+            self.join = JoinState::Running(rx);
+        }
+        for command in commands {
+            self.queue(command);
+        }
+    }
+
+    fn needs_login_page(&mut self, ui: &mut Ui) {
+        message_page(
+            ui,
+            t("Bir kez yeniden başlat", "Restart once"),
+            t(
+                "Bilgisayarı bir kez yeniden başlat (ya da oturumu kapatıp yeniden aç).",
+                "Restart the computer (or log out and in) once.",
+            ),
+            |_| {},
+        );
     }
 
     fn trouble_page(&mut self, ui: &mut Ui, trouble: &Trouble) {
@@ -1517,6 +1898,31 @@ fn paint_keys(
         keys.set_underglow(brush);
     }
     *keys != before
+}
+
+fn open_link(url: &'static str) {
+    let Ok(mut child) = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    // Çocuk kapanınca zombi kalmasın.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+}
+
+fn copy_command(ui: &mut Ui, command: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.add(egui::Label::new(RichText::new(command).monospace()).wrap());
+        if ui.button(t("Kopyala", "Copy")).clicked() {
+            ui.ctx().copy_text(command.to_owned());
+        }
+    });
 }
 
 /// Cihaz sayfasıyla aynı düzen: üstte sönük klavye, altta açıklama.
