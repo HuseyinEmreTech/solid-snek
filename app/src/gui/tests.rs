@@ -250,7 +250,7 @@ fn update(state: Result<Snapshot, Trouble>, commands: usize) -> Update {
                 charging: false,
             }),
         }),
-        audio: all_audio(),
+        audio: Some(all_audio()),
         host: Host::Present,
         commands,
         error: None,
@@ -1073,7 +1073,7 @@ fn microphone_page_closes_when_the_microphone_is_gone() {
     bench.click_microphone();
     assert!(matches!(bench.harness.state().page, Page::Microphone));
     let mut gone = update(with(vec![cobra()]), 0);
-    gone.audio.microphone = None;
+    gone.audio.as_mut().unwrap().microphone = None;
     bench.updates.send(gone).unwrap();
     bench.harness.run();
     assert!(matches!(bench.harness.state().page, Page::Device));
@@ -1083,6 +1083,31 @@ fn microphone_page_closes_when_the_microphone_is_gone() {
             .query_by_label(t("USB mikrofon", "USB microphone"))
             .is_none()
     );
+}
+
+#[test]
+fn microphone_stays_when_the_sound_cannot_be_read_once() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click_microphone();
+    let mut failed = update(with(vec![cobra()]), 0);
+    failed.audio = None;
+    bench.updates.send(failed).unwrap();
+    bench.harness.run();
+    assert!(matches!(bench.harness.state().page, Page::Microphone));
+    assert_eq!(bench.harness.state().microphone, Some(microphone()));
+}
+
+#[test]
+fn microphone_shows_before_the_devices_are_read() {
+    let mut first = update(with(vec![cobra()]), 0);
+    first.state = None;
+    first.setup = None;
+    let mut bench = Bench::from_update(first, [1180.0, 782.0]);
+    assert!(bench.harness.state().state.is_none());
+    bench.click_microphone();
+    bench
+        .harness
+        .get_by_label(t("USB mikrofon", "USB microphone"));
 }
 
 #[test]
@@ -1106,7 +1131,7 @@ fn microphone_page_works_without_a_daemon() {
 fn headset_page_explains_when_the_sound_device_is_missing() {
     let mut bench = Bench::new(with(vec![cobra()]));
     let mut missing = update(with(vec![cobra()]), 0);
-    missing.audio.headset = None;
+    missing.audio.as_mut().unwrap().headset = None;
     bench.updates.send(missing).unwrap();
     bench.harness.run();
     bench.click_headset();
@@ -1440,7 +1465,7 @@ fn screenshots() {
     bench.click(t("Mikrofon açık", "Microphone on"));
     shot(&mut bench, "headset-muted-microphone");
     let mut no_audio = update(with(vec![cobra()]), 0);
-    no_audio.audio.headset = None;
+    no_audio.audio.as_mut().unwrap().headset = None;
     bench.updates.send(no_audio).unwrap();
     bench.harness.run();
     shot(&mut bench, "headset-no-sound-device");

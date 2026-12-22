@@ -64,8 +64,8 @@ struct Update {
     setup: Option<Setup>,
     /// Alıcı takılıysa kulaklık; okunamadıysa bilinmeyen durum.
     headset: Option<Headset>,
-    /// Ses aygıtları okunamadıysa ya da yoksa boş.
-    audio: Audio,
+    /// Okunamadıysa `None`; önceki ses durumu geçerlidir.
+    audio: Option<Audio>,
     host: Host,
     /// Bu güncellemeden önce çalıştırılan komutların sayısı ve varsa ilk hata.
     commands: usize,
@@ -146,8 +146,26 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
     loop {
         let client = Client::connect();
         let mut setup = None;
+        let mut audio = audio::read().ok();
         // Ses sık okunur; kablosuz cihazları her seferinde uyandırmak pillerini harcar.
-        let state = (!only_audio || due(devices_read)).then(|| {
+        let read_devices = !only_audio || due(devices_read);
+        // Cihazları okumak saniyeler sürebilir; mikrofon onları beklemeden görünsün.
+        if read_devices {
+            let update = Update {
+                state: None,
+                setup: None,
+                headset: headset.clone(),
+                audio: audio.take(),
+                host: tray::host(),
+                commands: 0,
+                error: None,
+            };
+            if updates.send(update).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
+        let state = read_devices.then(|| {
             devices_read = Some(Instant::now());
             setup = Some(driver::check());
             match &client {
@@ -160,7 +178,6 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
             headset_read = Some(Instant::now());
             read_headset = false;
         }
-        let audio = audio::read().unwrap_or_default();
         let update = Update {
             state,
             setup,
@@ -175,13 +192,14 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
         }
         ctx.request_repaint();
 
-        let first = match commands.recv_timeout(REFRESH_INTERVAL) {
+        // Takılan ya da çıkarılan mikrofon hemen fark edilsin; cihazların süresini `due` tutar.
+        only_audio = true;
+        let first = match commands.recv_timeout(AUDIO_REFRESH) {
             Ok(command) => command,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
         };
         // Arka arkaya gelen komutlar tek yenilemeyle biter.
-        only_audio = true;
         for command in std::iter::once(first).chain(commands.try_iter()) {
             done += 1;
             only_audio &= matches!(
@@ -390,6 +408,7 @@ impl App {
         for update in self.updates.try_iter() {
             // Işığı ancak cihazlar okununca devralabilir; o ana kadar arka plan süreci sürdürür.
             if self.state.is_none()
+                && update.state.is_some()
                 && let Some(window) = &self.window
             {
                 tray::claim_window(window);
@@ -410,12 +429,13 @@ impl App {
             let busy = self.waiting > 0
                 || !self.pending.is_empty()
                 || ctx.input(|input| input.pointer.any_down());
-            let audio = update.audio;
-            if !busy || audio.headset.is_none() {
-                self.audio = audio.headset;
-            }
-            if !busy || audio.microphone.is_none() {
-                self.microphone = audio.microphone;
+            if let Some(audio) = update.audio {
+                if !busy || audio.headset.is_none() {
+                    self.audio = audio.headset;
+                }
+                if !busy || audio.microphone.is_none() {
+                    self.microphone = audio.microphone;
+                }
             }
             if self.page == Page::Microphone && self.microphone.is_none() {
                 self.page = Page::Device;
