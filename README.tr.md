@@ -17,8 +17,8 @@
 - **Önce ekranda gör.** Ekranda kendi klavyen, alacağı renklerle görünür.
 - **Tuş tuş renk.** Tuşları fırçayla boya.
 - **Fare ve klavye ayarları.** DPI kademeleri, tepki hızı, uyku süresi, düşük pil uyarısı ve oyun modu.
-- **Tepside pil.** Hangi cihazların görüneceğini sen seçersin.
-- **Nari kulaklıklar.** Pil durumu ve USB alıcısıyla eşleştirme.
+- **Tepside pil.** Her cihazın kendi simgesi ve yüzdesi vardır. Hangilerinin görüneceğini sen seçersin.
+- **Nari kulaklıklar.** Pil durumu, mikrofon ve ses ayarı, USB alıcısıyla eşleştirme.
 - **Tuş değiştirme ve makro.** Şimdilik komut satırından: `solid-snek remap --help`.
 - **On bir dil.** Türkçe, İngilizce, Çince, Hintçe, İspanyolca, Arapça, Fransızca, Bengalce, Portekizce, Rusça ve Endonezce. Çevirilerin hepsini ana dili olan biri henüz denetlemedi, düzeltmeler memnuniyetle alınır.
 

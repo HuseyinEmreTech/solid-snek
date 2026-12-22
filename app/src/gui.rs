@@ -56,7 +56,8 @@ enum Trouble {
 }
 
 struct Update {
-    state: Result<Snapshot, Trouble>,
+    /// Yalnızca ses okunduysa `None`; cihazların son bilinen durumu geçerlidir.
+    state: Option<Result<Snapshot, Trouble>>,
     /// Alıcı takılıysa kulaklık; okunamadıysa bilinmeyen durum.
     headset: Option<Headset>,
     /// Ses aygıtı okunamadıysa ya da yoksa `None`.
@@ -124,30 +125,34 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
     let mut done = 0;
     let mut error = None;
     let mut headset = None;
-    let mut audio = None;
     let mut headset_read: Option<Instant> = None;
     let mut read_headset = true;
+    let mut devices_read: Option<Instant> = None;
+    let mut only_audio = false;
+    let due = |read: Option<Instant>| read.is_none_or(|at| at.elapsed() >= REFRESH_INTERVAL);
     loop {
         let client = Client::connect();
-        let state = match &client {
-            Ok(client) => client.snapshot(),
-            Err(error) => Err(anyhow!("{error:#}")),
-        }
-        .map_err(|error| {
-            if error.is::<DaemonMissing>() {
-                Trouble::NoDaemon
-            } else {
-                Trouble::Other(format!("{error:#}"))
+        // Ses sık okunur; kablosuz cihazları her seferinde uyandırmak pillerini harcar.
+        let state = (!only_audio || due(devices_read)).then(|| {
+            devices_read = Some(Instant::now());
+            match &client {
+                Ok(client) => client.snapshot(),
+                Err(error) => Err(anyhow!("{error:#}")),
             }
+            .map_err(|error| {
+                if error.is::<DaemonMissing>() {
+                    Trouble::NoDaemon
+                } else {
+                    Trouble::Other(format!("{error:#}"))
+                }
+            })
         });
-        let now = Instant::now();
-        if read_headset || headset_read.is_none_or(|at| now.duration_since(at) >= REFRESH_INTERVAL)
-        {
+        if read_headset || due(headset_read) {
             headset = pairing::headset_status();
-            audio = audio::read().ok().flatten();
             headset_read = Some(Instant::now());
             read_headset = false;
         }
+        let audio = headset.as_ref().and_then(|_| audio::read().ok().flatten());
         let update = Update {
             state,
             headset: headset.clone(),
@@ -167,12 +172,14 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
             Err(RecvTimeoutError::Disconnected) => return,
         };
         // Arka arkaya gelen komutlar tek yenilemeyle biter.
+        only_audio = true;
         for command in std::iter::once(first).chain(commands.try_iter()) {
             done += 1;
-            if matches!(
+            only_audio &= matches!(
                 command,
-                Command::RefreshHeadset | Command::AudioMute { .. } | Command::AudioVolume { .. }
-            ) {
+                Command::RefreshAudio | Command::AudioMute { .. } | Command::AudioVolume { .. }
+            );
+            if matches!(command, Command::RefreshHeadset) {
                 read_headset = true;
             }
             let result = match (&client, &command) {
@@ -366,8 +373,11 @@ impl App {
             if !busy || update.audio.is_none() {
                 self.audio = update.audio;
             }
-            if !busy || self.state.is_none() || update.state.is_err() {
-                self.state = Some(update.state);
+            let Some(state) = update.state else {
+                continue;
+            };
+            if !busy || self.state.is_none() || state.is_err() {
+                self.state = Some(state);
                 self.missed = false;
             } else {
                 self.missed = true;
@@ -1640,7 +1650,7 @@ impl App {
         }
         if self.audio_check.elapsed() >= AUDIO_REFRESH {
             self.audio_check = Instant::now();
-            self.queue(Command::RefreshHeadset);
+            self.queue(Command::RefreshAudio);
         }
         ui.ctx().request_repaint_after(AUDIO_REFRESH);
     }

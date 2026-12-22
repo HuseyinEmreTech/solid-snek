@@ -377,6 +377,7 @@ pub enum Command {
     SaveDesk(Desk),
     SavePreferences(Preferences),
     RefreshHeadset,
+    RefreshAudio,
     AudioMute {
         channel: crate::audio::Channel,
         muted: bool,
@@ -784,7 +785,7 @@ impl Client {
             Command::Keys { serial, colors } => self.set_keys(serial, colors),
             Command::SaveDesk(desk) => desk.save(),
             Command::SavePreferences(preferences) => crate::tray::apply(preferences),
-            Command::RefreshHeadset => Ok(()),
+            Command::RefreshHeadset | Command::RefreshAudio => Ok(()),
             Command::AudioMute { channel, muted } => crate::audio::set_mute(*channel, *muted),
             Command::AudioVolume { channel, percent } => {
                 crate::audio::set_volume(*channel, *percent)

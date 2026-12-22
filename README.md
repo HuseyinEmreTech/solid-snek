@@ -17,8 +17,8 @@
 - **See it first.** The screen shows your own keyboard in the colors it is about to get.
 - **Per-key colors.** Paint keys with a brush.
 - **Mouse and keyboard settings.** DPI stages, polling rate, sleep time, low battery warning and game mode.
-- **Battery in the tray.** You choose which devices it shows.
-- **Nari headsets.** Battery level, and pairing with the USB receiver.
+- **Battery in the tray.** Each device has its own icon and percentage. You choose which ones it shows.
+- **Nari headsets.** Battery level, microphone and volume, and pairing with the USB receiver.
 - **Key remapping and macros.** From the command line for now: `solid-snek remap --help`.
 - **Eleven languages.** English, Chinese, Hindi, Spanish, Arabic, French, Bengali, Portuguese, Russian, Indonesian and Turkish. Native speakers have not reviewed all of them yet, so corrections are welcome.
 

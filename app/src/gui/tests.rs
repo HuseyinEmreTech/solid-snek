@@ -159,7 +159,7 @@ fn headset_audio() -> Option<HeadsetAudio> {
 
 fn update(state: Result<Snapshot, Trouble>, commands: usize) -> Update {
     Update {
-        state,
+        state: Some(state),
         headset: Some(Headset {
             name: "Razer Nari Essential".into(),
             battery: Some(Battery {
@@ -795,7 +795,7 @@ fn headset_page_refreshes_while_open_and_other_pages_do_not() {
     bench.harness.state_mut().audio_check =
         Instant::now() - AUDIO_REFRESH - Duration::from_millis(10);
     bench.harness.run();
-    assert_eq!(bench.sent(), [Command::RefreshHeadset]);
+    assert_eq!(bench.sent(), [Command::RefreshAudio]);
 }
 
 #[test]
