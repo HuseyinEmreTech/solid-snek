@@ -1291,7 +1291,7 @@ fn effect_controls(ui: &mut Ui, state: &mut ZoneState) -> bool {
     if effect.has_direction() {
         ui.label(t("Yön", "Direction"));
         let labels = if effect == Effect::Wave {
-            [t("Sağa", "Right"), t("Sola", "Left")]
+            [t("Sağa", "To the right"), t("Sola", "To the left")]
         } else {
             [
                 t("Saat yönünde", "Clockwise"),

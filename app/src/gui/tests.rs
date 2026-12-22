@@ -398,14 +398,19 @@ fn a_stale_snapshot_does_not_undo_a_click() {
         .send(update(with(vec![blackwidow()]), 0))
         .unwrap();
     bench.harness.run();
-    bench.harness.get_by_label(t("Sağa", "Right"));
+    bench.harness.get_by_label(t("Sağa", "To the right"));
     // Komut bitince cihazın gerçek durumu gösterilir.
     bench
         .updates
         .send(update(with(vec![blackwidow()]), 1))
         .unwrap();
     bench.harness.run();
-    assert!(bench.harness.query_by_label(t("Sağa", "Right")).is_none());
+    assert!(
+        bench
+            .harness
+            .query_by_label(t("Sağa", "To the right"))
+            .is_none()
+    );
 }
 
 #[test]
