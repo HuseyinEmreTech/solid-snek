@@ -52,6 +52,31 @@ pub enum Item {
     Mouse,
 }
 
+/// Ortak ışığın oynama hızı.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tempo {
+    Slowest,
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+    Fastest,
+}
+
+impl Tempo {
+    /// Saat kaç kat hızlı ilerler.
+    pub fn factor(self) -> f64 {
+        match self {
+            Self::Slowest => 0.25,
+            Self::Slow => 0.5,
+            Self::Normal => 1.0,
+            Self::Fast => 2.0,
+            Self::Fastest => 4.0,
+        }
+    }
+}
+
 /// Cihazların orta noktaları.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Desk {
@@ -62,6 +87,9 @@ pub struct Desk {
     /// Masaya ne kadar uzaktan bakıldığı; uzaklaştıkça cihazların çevresinde yer açılır.
     #[serde(default)]
     distance: u8,
+    /// Işığın oynama hızı.
+    #[serde(default)]
+    pub tempo: Tempo,
 }
 
 impl Default for Desk {
@@ -72,6 +100,7 @@ impl Default for Desk {
             mouse: [30.8, 7.3],
             bounce: false,
             distance: 0,
+            tempo: Tempo::Normal,
         }
     }
 }
@@ -352,12 +381,12 @@ pub enum Show {
     Rest(Vec<Command>),
 }
 
-/// Saat mutlak: Unix zamanının saatte bir başa dönen saniyesi.
-pub fn clock_now() -> f32 {
+/// Saat mutlak: Unix zamanının hıza göre ölçeklenip saatte bir başa dönen saniyesi.
+pub fn clock_now(tempo: Tempo) -> f32 {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |elapsed| elapsed.as_secs_f64());
-    clock(seconds)
+    clock(seconds * tempo.factor())
 }
 
 /// `f32` uzun sürede de akıcı kalsın diye saatte bir başa döner.
@@ -480,7 +509,7 @@ pub fn play(shows: &Receiver<Show>) {
         }
         if let Some(frames) = &playing {
             let start = Instant::now();
-            let rows = frames.at(clock_now());
+            let rows = frames.at(clock_now(frames.scene.desk.tempo));
             let serials = [&frames.scene.keyboard, &frames.scene.mouse];
             for ((lane, serial), rows) in lanes.iter_mut().zip(serials).zip(&rows) {
                 lane.send(&client, serial, rows);
@@ -608,7 +637,7 @@ mod tests {
                 keyboard,
                 mouse,
                 bounce: true,
-                distance: 0,
+                ..Desk::default()
             };
             assert!(desk.fits(), "{desk:?}");
             let frames = Frames::new(scene(Effect::Static, desk));
@@ -634,6 +663,34 @@ mod tests {
         assert!(below.fits());
         let [keyboard, mouse] = scene(Effect::Wave, below).lights(1.0, Some(0.0));
         assert_eq!(hue_at(&keyboard, 0.5), hue_at(&mouse, 0.5));
+    }
+
+    #[test]
+    fn an_old_file_has_normal_tempo_and_fast_survives_a_round_trip() {
+        let old = "keyboard = [15.4, 7.3]\nmouse = [30.8, 7.3]\nbounce = false";
+        assert_eq!(Desk::parse(old).tempo, Tempo::Normal);
+        let fast = Desk {
+            tempo: Tempo::Fast,
+            ..Desk::default()
+        };
+        let saved = toml::to_string(&fast).unwrap();
+        assert!(saved.contains("tempo = \"fast\""), "{saved}");
+        assert_eq!(Desk::parse(&saved), fast);
+    }
+
+    #[test]
+    fn tempo_scales_the_clock_before_the_hourly_wrap() {
+        let at = |seconds: f64, tempo: Tempo| clock(seconds * tempo.factor());
+        let now = 12345.678;
+        assert_eq!(at(now, Tempo::Normal), clock(now));
+        let start = 1234.5;
+        let elapsed = 10.0;
+        let normal = at(start + elapsed, Tempo::Normal) - at(start, Tempo::Normal);
+        let fast = at(start + elapsed, Tempo::Fast) - at(start, Tempo::Fast);
+        assert!((fast - 2.0 * normal).abs() < 1e-3, "{normal} {fast}");
+        // Hız, saatte bir başa dönmeden önce uygulanır.
+        let wrapped = at(3600.0 / 0.25 - 1.0, Tempo::Slowest);
+        assert!(wrapped > 3599.0, "{wrapped}");
     }
 
     #[test]

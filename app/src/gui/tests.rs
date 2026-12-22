@@ -293,6 +293,64 @@ fn synced_devices_play_one_light_until_a_still_one_is_chosen() {
 }
 
 #[test]
+#[allow(clippy::field_reassign_with_default)]
+fn choosing_a_tempo_saves_it_and_restarts_the_stream() {
+    let wave = || {
+        let mut keyboard = blackwidow();
+        keyboard.zones[0].current = Some(Effect::Wave);
+        keyboard
+    };
+    let mut bench = Bench::new(with(vec![wave(), cobra()]));
+    let before = last_show(&bench).unwrap().unwrap();
+    bench.click(t("Hızlı", "Fast"));
+    let mut fast = Desk::default();
+    fast.tempo = Tempo::Fast;
+    assert_eq!(bench.sent(), [Command::SaveDesk(fast)]);
+    let after = last_show(&bench).unwrap().unwrap();
+    assert_ne!(after, before);
+    let snapshot = Snapshot {
+        devices: vec![wave(), cobra()],
+        sync_effects: true,
+    };
+    assert_eq!(after, Scene::new(&snapshot, fast).unwrap());
+    bench.harness.get_by_label(t(
+        "Pencere kapanınca cihazlar kendi hızına döner. Sürmesi için Ayarlar'dan \"Arka planda açık tut\"u aç.",
+        "When the window closes, the devices return to their own speed. To keep it, turn on \"Keep running in the background\" in Settings.",
+    ));
+}
+
+#[test]
+fn tempo_choice_shows_only_while_the_shared_light_is_streamed() {
+    let mut wave = blackwidow();
+    wave.zones[0].current = Some(Effect::Wave);
+    let alone = Bench::new(with(vec![wave]));
+    assert!(
+        alone
+            .harness
+            .query_by_label(t("Normal", "Normal"))
+            .is_none()
+    );
+    let still = Bench::new(with(vec![blackwidow(), cobra()]));
+    assert!(
+        still
+            .harness
+            .query_by_label(t("Çok yavaş", "Very slow"))
+            .is_none()
+    );
+    assert!(
+        still
+            .harness
+            .query_by_label(t("Normal", "Normal"))
+            .is_none()
+    );
+    let mut wave = blackwidow();
+    wave.zones[0].current = Some(Effect::Wave);
+    let shared = Bench::new(with(vec![wave, cobra()]));
+    shared.harness.get_by_label(t("Normal", "Normal"));
+    shared.harness.get_by_label(t("Çok hızlı", "Very fast"));
+}
+
+#[test]
 fn synced_brightness_reaches_every_light_of_the_mouse() {
     let mut keyboard = blackwidow();
     keyboard.zones[0].brightness = Some(0.0);
