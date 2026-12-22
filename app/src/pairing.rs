@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 
+use crate::daemon::Battery;
 use crate::lang::t;
 
 const RAZER_VENDOR: u32 = 0x1532;
@@ -20,11 +21,27 @@ const DONGLES: [u32; 3] = [0x051A, 0x051C, 0x051E];
 const HEADSETS: [u32; 3] = [0x051B, 0x051D, 0x051F];
 const REPORT_ID: u8 = 0xFF;
 const PAIR_COMMAND: [u8; 4] = [REPORT_ID, 0x19, 0x00, 0x40];
+const BATTERY_REQUEST: [u8; 9] = [REPORT_ID, 0x0A, 0x00, 0xFD, 0x04, 0x12, 0xF1, 0x02, 0x05];
+const BATTERY_HEADER: [u8; 9] = [REPORT_ID, 0x0F, 0x05, 0xFE, 0x12, 0x04, 0x1F, 0x08, 0x05];
+const STALE_REPLY: [u8; 3] = [REPORT_ID, 0x01, 0x00];
+const BATTERY_READS: usize = 5;
+const SET_FEATURE: u8 = 0x06;
+const GET_FEATURE: u8 = 0x07;
+/// Tercihlerde kulaklığı tanıtan kimlik; cihazın seri numarası yok.
+pub const HEADSET_ID: &str = "nari";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Headset {
+    pub name: String,
+    /// None: kulaklık kapalı.
+    pub battery: Option<Battery>,
+}
 
 struct HidNode {
     path: PathBuf,
     /// Rapor numarası dahil bayt sayısı.
     report_len: usize,
+    name: Option<String>,
 }
 
 /// Alıcı takılı, kulaklık da USB kablosuyla bağlı ve açık olmalı. Yaklaşık 6 saniye sürer.
@@ -59,6 +76,47 @@ pub fn dongle_present() -> bool {
     find_node(Path::new("/sys/class/hidraw"), &DONGLES).is_ok_and(|node| node.is_some())
 }
 
+/// None: alıcı takılı değil.
+pub fn headset() -> Result<Option<Headset>> {
+    let sysfs = Path::new("/sys/class/hidraw");
+    let Some(node) = find_node(sysfs, &DONGLES)? else {
+        return Ok(None);
+    };
+    let name = node.name.clone().unwrap_or_else(|| "Razer Nari".to_owned());
+    let file = open(&node)?;
+    let mut report = padded_report(&BATTERY_REQUEST, node.report_len)?;
+    set_feature(&file, &mut report)?;
+    sleep(Duration::from_millis(100));
+
+    let mut battery = None;
+    for attempt in 0..BATTERY_READS {
+        let mut answer = vec![0; node.report_len];
+        answer[0] = REPORT_ID;
+        get_feature(&file, &mut answer)?;
+        if let Some(parsed) = parse_battery(&answer) {
+            battery = Some(parsed);
+            break;
+        }
+        // Taze cevap gelmedi; alıcı eski ölçümü veriyorsa bir süre daha bekle.
+        if attempt + 1 < BATTERY_READS && answer.starts_with(&STALE_REPLY) {
+            sleep(Duration::from_millis(100));
+        } else if !answer.starts_with(&STALE_REPLY) {
+            break;
+        }
+    }
+    Ok(Some(Headset { name, battery }))
+}
+
+fn parse_battery(report: &[u8]) -> Option<Battery> {
+    if report.len() < 15 || report[..BATTERY_HEADER.len()] != BATTERY_HEADER {
+        return None;
+    }
+    let state = report[9];
+    let charging = matches!(state, 4 | 5 | 6 | 9);
+    let percent = (report[14] <= 100).then(|| f64::from(report[14]));
+    Some(Battery { percent, charging })
+}
+
 fn find_node(sysfs: &Path, products: &[u32]) -> Result<Option<HidNode>> {
     let entries = fs::read_dir(sysfs).with_context(|| format!("{} okunamadı", sysfs.display()))?;
     for entry in entries {
@@ -80,6 +138,7 @@ fn find_node(sysfs: &Path, products: &[u32]) -> Result<Option<HidNode>> {
             return Ok(Some(HidNode {
                 path: Path::new("/dev").join(entry.file_name()),
                 report_len,
+                name: parse_hid_name(&uevent),
             }));
         }
     }
@@ -95,6 +154,14 @@ fn parse_hid_id(uevent: &str) -> Option<(u32, u32)> {
     let vendor = u32::from_str_radix(parts.next()?, 16).ok()?;
     let product = u32::from_str_radix(parts.next()?, 16).ok()?;
     Some((vendor, product))
+}
+
+fn parse_hid_name(uevent: &str) -> Option<String> {
+    uevent
+        .lines()
+        .find_map(|line| line.strip_prefix("HID_NAME="))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 /// Verilen numaralı özellik raporunun boyunu bulur; rapor yoksa `None`.
@@ -153,20 +220,28 @@ fn open(node: &HidNode) -> Result<File> {
         })
 }
 
-fn pair_report(report_len: usize) -> Result<Vec<u8>> {
+fn padded_report(command: &[u8], report_len: usize) -> Result<Vec<u8>> {
     // Çekirdek özellik raporlarını 16 KiB ile sınırlar.
     ensure!(
-        (PAIR_COMMAND.len()..=16 * 1024).contains(&report_len),
+        (command.len()..=16 * 1024).contains(&report_len),
         "beklenmeyen rapor boyu: {report_len}"
     );
     let mut report = vec![0; report_len];
-    report[..PAIR_COMMAND.len()].copy_from_slice(&PAIR_COMMAND);
+    report[..command.len()].copy_from_slice(command);
     Ok(report)
+}
+
+fn pair_report(report_len: usize) -> Result<Vec<u8>> {
+    padded_report(&PAIR_COMMAND, report_len)
 }
 
 fn send_pair_command(file: &File, report_len: usize) -> Result<()> {
     let mut report = pair_report(report_len)?;
-    let request = set_feature_request(report.len());
+    set_feature(file, &mut report)
+}
+
+fn set_feature(file: &File, report: &mut [u8]) -> Result<()> {
+    let request = feature_request(report.len(), SET_FEATURE);
     // SAFETY: `report` çağrı boyunca yaşar ve `request` içindeki boy onun gerçek boyudur;
     // HIDIOCSFEATURE yalnızca bu kadar bayt okur ya da yazar.
     let written = unsafe { libc::ioctl(file.as_raw_fd(), request, report.as_mut_ptr()) };
@@ -176,9 +251,20 @@ fn send_pair_command(file: &File, report_len: usize) -> Result<()> {
     Ok(())
 }
 
-/// `linux/hidraw.h` içindeki `HIDIOCSFEATURE(len)`.
-fn set_feature_request(len: usize) -> libc::Ioctl {
-    libc::_IOWR::<[u8; 0]>(u32::from(b'H'), 0x06) | ((len as libc::Ioctl) << 16)
+fn get_feature(file: &File, report: &mut [u8]) -> Result<()> {
+    let request = feature_request(report.len(), GET_FEATURE);
+    // SAFETY: `report` çağrı boyunca yaşar ve `request` içindeki boy onun gerçek boyudur;
+    // HIDIOCGFEATURE yalnızca bu kadar bayt yazar.
+    let read = unsafe { libc::ioctl(file.as_raw_fd(), request, report.as_mut_ptr()) };
+    if read < 0 {
+        bail!(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `linux/hidraw.h` içindeki `HIDIOCSFEATURE(len)` ya da `HIDIOCGFEATURE(len)`.
+fn feature_request(len: usize, code: u8) -> libc::Ioctl {
+    libc::_IOWR::<[u8; 0]>(u32::from(b'H'), u32::from(code)) | ((len as libc::Ioctl) << 16)
 }
 
 #[cfg(test)]
@@ -224,7 +310,41 @@ mod tests {
     }
 
     #[test]
-    fn set_feature_request_matches_the_kernel_macro() {
-        assert_eq!(set_feature_request(64), 0xC040_4806);
+    fn feature_request_matches_the_kernel_macros() {
+        assert_eq!(feature_request(64, SET_FEATURE), 0xC040_4806);
+        assert_eq!(feature_request(64, GET_FEATURE), 0xC040_4807);
+    }
+
+    #[test]
+    fn battery_parses_fresh_answers_and_rejects_stale_or_short_ones() {
+        let fresh = bytes("ff 0f 05 fe 12 04 1f 08 05 03 00 00 0e a0 32");
+        assert_eq!(
+            parse_battery(&fresh),
+            Some(Battery {
+                percent: Some(50.0),
+                charging: false,
+            })
+        );
+        let mut charging = fresh.clone();
+        charging[9] = 5;
+        assert!(parse_battery(&charging).unwrap().charging);
+        let mut too_high = fresh;
+        too_high[14] = 101;
+        assert_eq!(parse_battery(&too_high).unwrap().percent, None);
+
+        let mut stale = vec![0xFF, 0x01, 0x00];
+        stale.resize(64, 0);
+        assert_eq!(parse_battery(&stale), None);
+        assert_eq!(parse_battery(&[0xFF, 0x0F, 0x05]), None);
+    }
+
+    #[test]
+    fn hid_name_is_read_from_uevent() {
+        assert_eq!(
+            parse_hid_name("HID_ID=1\nHID_NAME=Razer Razer Nari Essential\n"),
+            Some("Razer Razer Nari Essential".to_owned())
+        );
+        assert_eq!(parse_hid_name("HID_NAME=\n"), None);
+        assert_eq!(parse_hid_name("HID_ID=1\n"), None);
     }
 }

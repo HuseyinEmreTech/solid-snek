@@ -12,6 +12,7 @@ use zbus::zvariant::{DynamicType, OwnedValue};
 use crate::desk::Desk;
 use crate::keys::{KeyColors, Store};
 use crate::lang::t;
+use crate::preferences::Preferences;
 
 const BUS: &str = "org.linrazer";
 const ROOT_PATH: &str = "/org/razer";
@@ -362,6 +363,8 @@ pub enum Command {
         colors: KeyColors,
     },
     SaveDesk(Desk),
+    #[expect(dead_code, reason = "pencere kodu daha sonra bu komutu gönderiyor")]
+    SavePreferences(Preferences),
     StartDaemon,
 }
 
@@ -492,28 +495,50 @@ impl Client {
         })
     }
 
-    fn device(&self, serial: String) -> Result<Device> {
-        let path = device_path(&serial);
+    fn capabilities(&self, serial: &str, path: &str) -> Result<Capabilities> {
         let xml: String = self.call(
-            &path,
+            path,
             "org.freedesktop.DBus.Introspectable",
             "Introspect",
             &(),
         )?;
-        let caps = Capabilities::from_xml(&xml).with_context(|| {
+        Capabilities::from_xml(&xml).with_context(|| {
             format!(
                 "{serial}: {}",
                 t("özellikler okunamadı", "unreadable features")
             )
-        })?;
+        })
+    }
 
-        let battery = caps.has(POWER, "getBattery").then(|| Battery {
+    fn battery(&self, path: &str, caps: &Capabilities) -> Option<Battery> {
+        caps.has(POWER, "getBattery").then(|| Battery {
             percent: self
-                .call(&path, POWER, "getBattery", &())
+                .call(path, POWER, "getBattery", &())
                 .ok()
                 .filter(|percent: &f64| *percent >= 0.0),
-            charging: self.call(&path, POWER, "isCharging", &()).unwrap_or(false),
-        });
+            charging: self.call(path, POWER, "isCharging", &()).unwrap_or(false),
+        })
+    }
+
+    /// Pil sunan cihazlar: (seri numarası, ad, pil).
+    pub fn batteries(&self) -> Result<Vec<(String, String, Battery)>> {
+        let mut batteries = Vec::new();
+        for serial in self.serials()? {
+            let path = device_path(&serial);
+            let caps = self.capabilities(&serial, &path)?;
+            let Some(battery) = self.battery(&path, &caps) else {
+                continue;
+            };
+            let name: String = self.call(&path, MISC, "getDeviceName", &())?;
+            batteries.push((serial, name, battery));
+        }
+        Ok(batteries)
+    }
+
+    fn device(&self, serial: String) -> Result<Device> {
+        let path = device_path(&serial);
+        let caps = self.capabilities(&serial, &path)?;
+        let battery = self.battery(&path, &caps);
 
         let zones = Zone::ALL
             .into_iter()
@@ -719,6 +744,7 @@ impl Client {
             }
             Command::Keys { serial, colors } => self.set_keys(serial, colors),
             Command::SaveDesk(desk) => desk.save(),
+            Command::SavePreferences(preferences) => crate::tray::apply(preferences),
             Command::StartDaemon => start_daemon(),
         }
     }

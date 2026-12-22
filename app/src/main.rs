@@ -6,9 +6,11 @@ mod gui;
 mod keys;
 mod lang;
 mod pairing;
+mod preferences;
 mod preview;
 mod remap;
 mod theme;
+mod tray;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -35,6 +37,8 @@ enum Action {
     PairNari,
     /// Tuşları yeniden eşler ve makroları çalıştırır (durdurmak için Ctrl+C)
     Remap(RemapArgs),
+    /// Pil durumlarını sistem tepsisinde simge olarak gösterir
+    Tray,
 }
 
 #[derive(Subcommand)]
@@ -116,6 +120,7 @@ fn main() -> Result<()> {
         }
         Some(Action::Daemon(action)) => run(action),
         Some(Action::Remap(args)) => remap::run(args),
+        Some(Action::Tray) => tray::run(),
         None => gui::run(),
     }
 }
