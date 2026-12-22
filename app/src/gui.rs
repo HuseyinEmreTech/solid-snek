@@ -17,6 +17,7 @@ const WARNING: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x5C);
 /// Cihazlar eşleşmeyi bildirmez; bilinen tek şey komutların kabul edildiğidir.
 pub const PAIR_SENT: &str = "Komutlar gönderildi. Kabloyu çıkar, kulaklığı kapatıp aç: \
     bağlanırsa eşleştirme tamamdır.";
+const LIGHT_OFF: &str = "Parlaklık 0: ışık kapalı, seçtiğin renk görünmez.";
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 struct Update {
@@ -353,6 +354,9 @@ fn zone_section(
         if state.effects.is_empty() {
             return;
         }
+        if state.brightness == Some(0.0) {
+            ui.colored_label(WARNING, LIGHT_OFF);
+        }
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::new((serial, zone), "Efekt")
                 .selected_text(effect.label())
@@ -481,6 +485,17 @@ mod tests {
     fn opening_the_window_sends_no_command() {
         let (_harness, commands) = harness(with_cobra());
         assert_eq!(commands.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn zero_brightness_warns_that_colors_are_invisible() {
+        let mut device = cobra();
+        device.zones[0].brightness = Some(0.0);
+        let (harness, _commands) = harness(Ok(Snapshot {
+            devices: vec![device],
+            sync_effects: false,
+        }));
+        harness.get_by_label(LIGHT_OFF);
     }
 
     #[test]
