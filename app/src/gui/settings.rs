@@ -5,6 +5,7 @@ use std::thread;
 
 use eframe::egui::{Frame, Margin, Response, RichText, ScrollArea, Ui};
 
+use super::service;
 use super::widgets::{self, chip, heading, hint, primary};
 use super::{MARGIN, Pairing, pair_sent};
 use crate::daemon::{Command, Device};
@@ -22,9 +23,11 @@ pub enum Action {
     Finished(Result<(), String>),
 }
 
-struct State<'a> {
-    pairing: &'a mut Pairing,
-    action: &'a mut Action,
+pub struct Context<'a> {
+    pub pairing: &'a mut Pairing,
+    pub action: &'a mut Action,
+    pub service: &'a mut service::State,
+    pub error: Option<&'a str>,
 }
 
 pub fn page(
@@ -33,8 +36,7 @@ pub fn page(
     host: Host,
     devices: &[Device],
     headset: Option<&Headset>,
-    pairing: &mut Pairing,
-    action: &mut Action,
+    context: Context<'_>,
 ) -> Vec<Command> {
     let mut commands = Vec::new();
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -42,14 +44,13 @@ pub fn page(
             .inner_margin(Margin::symmetric(MARGIN, 20))
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(720.0));
-                let mut state = State { pairing, action };
                 sections(
                     ui,
                     preferences,
                     host,
                     devices,
                     headset,
-                    &mut state,
+                    context,
                     &mut commands,
                 );
             });
@@ -63,11 +64,15 @@ fn sections(
     host: Host,
     devices: &[Device],
     headset: Option<&Headset>,
-    state: &mut State<'_>,
+    context: Context<'_>,
     commands: &mut Vec<Command>,
 ) {
-    let pairing = &mut *state.pairing;
-    let action = &mut *state.action;
+    let Context {
+        pairing,
+        action,
+        service,
+        error,
+    } = context;
     heading(ui, t("Dil", "Language"));
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
@@ -115,6 +120,12 @@ fn sections(
         commands.push(Command::SavePreferences(preferences.clone()));
     }
     ui.add_space(SECTION_GAP);
+
+    service::section(ui, service, commands);
+    if let Some(error) = error {
+        ui.colored_label(theme::WARNING, error);
+        ui.add_space(SECTION_GAP);
+    }
 
     let mut start: Option<Host> = None;
     if host != Host::Present {
@@ -307,6 +318,7 @@ fn sections(
         t("Sürüm {}", "Version {}"),
         &[env!("CARGO_PKG_VERSION")],
     ));
+    service::about(ui, &service.status);
     hint(
         ui,
         t(

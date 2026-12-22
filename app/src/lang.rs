@@ -523,6 +523,7 @@ mod tests {
         for source in [
             gui,
             include_str!("gui/performance.rs"),
+            include_str!("gui/service.rs"),
             include_str!("gui/settings.rs"),
             include_str!("gui/window.rs"),
             include_str!("gui/widgets.rs"),
