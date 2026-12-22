@@ -220,6 +220,8 @@ struct App {
     /// Daemon unuttuğu için tuş renkleri açılışta bir kez geri gönderilir.
     keys_restored: bool,
     desk: Desk,
+    /// Sürüklenen cihazın ortasından tutulduğu noktaya.
+    grab: egui::Vec2,
     stream: Sender<Show>,
     /// Cihazlarda şu an oynayan ortak ışık.
     playing: Option<Scene>,
@@ -256,6 +258,7 @@ impl App {
             focused: true,
             keys_restored: false,
             desk: Desk::default(),
+            grab: egui::Vec2::ZERO,
             stream,
             playing: None,
             epoch: None,
@@ -667,11 +670,35 @@ impl App {
     fn shared_page(&mut self, ui: &mut Ui, snapshot: &mut Snapshot, keyboard: usize, mouse: usize) {
         let time = self.motion.then(|| preview::animation_time(ui.ctx()));
         let device = &mut snapshot.devices[keyboard];
+        let main = |device: &Device| {
+            let state = device.zones.iter().find(|state| state.zone == Zone::Main);
+            state.cloned()
+        };
+        let before = main(device).and_then(|state| state.brightness);
         controls_panel(ui, |ui| self.controls(ui, device, Zone::Main, time, true));
 
         // Ayarlar klavyenindir; fare de aynı efekti gösteriyor sayılır.
-        let shown = device.zones.iter().find(|state| state.zone == Zone::Main);
-        let Some(shown) = shown.cloned() else { return };
+        let Some(shown) = main(device) else { return };
+        // Farenin logosu ve tekerleği ayrı kısılır; burada ayrı ayarları olmadığı için onlar da uyar.
+        if let Some(percent) = shown.brightness.filter(|_| shown.brightness != before) {
+            let mouse = &mut snapshot.devices[mouse];
+            for state in &mut mouse.zones {
+                if let Some(brightness) = &mut state.brightness {
+                    *brightness = percent;
+                    self.queue(Command::Brightness {
+                        serial: mouse.serial.clone(),
+                        zone: state.zone,
+                        percent,
+                    });
+                }
+            }
+            // Eşitleme her değeri ötekine de yazar: belirleyici olan klavye sonda.
+            self.queue(Command::Brightness {
+                serial: snapshot.devices[keyboard].serial.clone(),
+                zone: Zone::Main,
+                percent,
+            });
+        }
         let twin = snapshot.devices[mouse]
             .zones
             .iter_mut()
@@ -703,12 +730,35 @@ impl App {
             .frame(Frame::new().inner_margin(Margin::symmetric(MARGIN, 14)))
             .show(ui, |ui| {
                 let hint = t(
-                    "Klavyeyi ve fareyi masandaki yerlerine sürükle. Işık aralarında bu konuma göre geçer.",
-                    "Drag the keyboard and mouse to where they sit on your desk. Light travels between them accordingly.",
+                    "Klavyeyi ve fareyi masandaki yerlerine sürükle.",
+                    "Drag the keyboard and mouse to where they sit on your desk.",
                 );
-                ui.label(RichText::new(hint).color(theme::MUTED));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(hint).color(theme::MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.zoom_buttons(ui);
+                    });
+                });
                 self.desk_stage(ui, &snapshot.devices[keyboard], &on_keyboard, &on_mouse);
             });
+    }
+
+    fn zoom_buttons(&mut self, ui: &mut Ui) {
+        for (sign, label, desk) in [
+            ("+", t("Yakınlaştır", "Zoom in"), self.desk.closer()),
+            ("−", t("Uzaklaştır", "Zoom out"), self.desk.farther()),
+        ] {
+            let button = egui::Button::new(sign).min_size(vec2(34.0, 0.0));
+            let enabled = desk.is_some();
+            let response = ui.add_enabled(enabled, button).on_hover_text(label);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label)
+            });
+            if let Some(desk) = desk.filter(|_| response.clicked()) {
+                self.desk = desk;
+                self.queue(Command::SaveDesk(desk));
+            }
+        }
     }
 
     fn desk_stage(
@@ -719,8 +769,9 @@ impl App {
         on_mouse: &Light<'_>,
     ) {
         let area = ui.available_rect_before_wrap();
-        let unit = (area.size() / desk::SIZE).min_elem();
-        let origin = area.center() - desk::SIZE * unit / 2.0;
+        let size = self.desk.size();
+        let unit = (area.size() / size).min_elem();
+        let origin = area.center() - size * unit / 2.0;
         let items = [
             (Item::Keyboard, t("Klavyenin yeri", "Keyboard position")),
             (Item::Mouse, t("Farenin yeri", "Mouse position")),
@@ -735,7 +786,19 @@ impl App {
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, label)
             });
-            let mut by = response.drag_delta() / unit;
+            let center = on_screen(&self.desk).center();
+            let mut by = egui::Vec2::ZERO;
+            if let Some(pointer) = response
+                .interact_pointer_pos()
+                .filter(|_| response.dragged())
+            {
+                if response.drag_started() {
+                    let pressed = ui.input(|input| input.pointer.press_origin());
+                    self.grab = pressed.unwrap_or(pointer) - center;
+                }
+                // Cihaz engele takılsa da imleci izler, imleç öbür yana geçince o da geçer.
+                by = (pointer - self.grab - center) / unit;
+            }
             if response.has_focus() {
                 // Ok tuşları odağı gezdirmek yerine cihazı kaydırır.
                 let filter = egui::EventFilter {

@@ -257,6 +257,30 @@ fn synced_devices_play_one_light_until_a_still_one_is_chosen() {
 }
 
 #[test]
+fn synced_brightness_reaches_every_light_of_the_mouse() {
+    let mut keyboard = blackwidow();
+    keyboard.zones[0].brightness = Some(0.0);
+    let mut mouse = cobra();
+    mouse.zones[1].brightness = Some(0.0);
+    let mut bench = Bench::new(with(vec![keyboard, mouse]));
+    bench.click("Işığı aç");
+    let full = |serial: &str, zone| Command::Brightness {
+        serial: serial.into(),
+        zone,
+        percent: 100.0,
+    };
+    assert_eq!(
+        bench.sent(),
+        [
+            full("PM1", Zone::Main),
+            full("PM1", Zone::Logo),
+            full("PM1", Zone::Scroll),
+            full("KB1", Zone::Main),
+        ]
+    );
+}
+
+#[test]
 fn closing_the_window_gives_devices_their_own_effect_back() {
     let mut keyboard = blackwidow();
     keyboard.zones[0].current = Some(Effect::Wave);
@@ -282,6 +306,22 @@ fn moving_a_device_changes_the_light_that_is_playing() {
     assert_ne!(before, after);
     let end = bench.harness.get_by_label("Farenin yeri").rect().center();
     assert!(end.x > start.x + 20.0 && end.y > start.y + 40.0, "{end:?}");
+}
+
+#[test]
+fn zooming_out_shrinks_the_devices_and_is_remembered() {
+    let mut bench = Bench::new(with(vec![blackwidow(), cobra()]));
+    let width = |bench: &Bench| {
+        let mouse = bench.harness.get_by_label("Farenin yeri");
+        mouse.rect().width()
+    };
+    let near = width(&bench);
+    bench.click("Uzaklaştır");
+    assert!(width(&bench) < near * 0.9);
+    let far = Desk::default().farther().unwrap();
+    assert_eq!(bench.sent(), [Command::SaveDesk(far)]);
+    bench.click("Yakınlaştır");
+    assert_eq!(width(&bench), near);
 }
 
 #[test]
@@ -464,6 +504,9 @@ fn screenshots() {
     shot(&mut bench, "desk-wave");
     bench.click(t("Sekme", "Bounce"));
     shot(&mut bench, "desk-bounce");
+    bench.click(t("Uzaklaştır", "Zoom out"));
+    bench.click(t("Uzaklaştır", "Zoom out"));
+    shot(&mut bench, "desk-far");
     let mut bench = Bench::new(with(vec![wave()]));
     shot(&mut bench, "keyboard-alone");
     bench.click(t("Yıldız", "Starlight"));

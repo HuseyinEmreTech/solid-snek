@@ -15,8 +15,10 @@ use crate::keys::{FIRST_UNDERGLOW_ROW, Keyboard, config_dir, show, write_file};
 use crate::lang::t;
 use crate::preview::{ASPECT, Light, MOUSE_ASPECT, Pattern, Track};
 
-/// Masanın boyu; bütün ölçüler normal bir tuşun eni (19 mm) cinsindendir.
-pub const SIZE: Vec2 = vec2(36.0, 14.6);
+/// Masanın en yakından görünen boyu; bütün ölçüler normal bir tuşun eni (19 mm) cinsindendir.
+const SIZE: Vec2 = vec2(36.0, 14.6);
+/// En uzaktan bakınca masa bunun iki katıdır.
+const FARTHEST: u8 = 4;
 /// Çizimin kenar payıyla birlikte klavyenin kapladığı yer.
 const KEYBOARD: Vec2 = vec2(24.5, 7.5);
 const MOUSE: Vec2 = vec2(4.1, 6.85);
@@ -55,6 +57,9 @@ pub struct Desk {
     mouse: [f32; 2],
     /// Sabit ışığın yerine seken ışık gösterilir.
     pub bounce: bool,
+    /// Masaya ne kadar uzaktan bakıldığı; uzaklaştıkça cihazların çevresinde yer açılır.
+    #[serde(default)]
+    distance: u8,
 }
 
 impl Default for Desk {
@@ -64,6 +69,7 @@ impl Default for Desk {
             keyboard: [15.4, 7.3],
             mouse: [30.8, 7.3],
             bounce: false,
+            distance: 0,
         }
     }
 }
@@ -100,6 +106,34 @@ impl Desk {
         })
     }
 
+    pub fn size(&self) -> Vec2 {
+        SIZE * (1.0 + f32::from(self.distance) / f32::from(FARTHEST))
+    }
+
+    /// Bir adım uzaktan bakılan masa; daha uzağı yoksa boş.
+    pub fn farther(&self) -> Option<Self> {
+        (self.distance < FARTHEST).then(|| self.seen_from(self.distance + 1))?
+    }
+
+    /// Bir adım yakından bakılan masa; cihazlar aralarındaki uzaklıkla sığmıyorsa boş.
+    pub fn closer(&self) -> Option<Self> {
+        self.seen_from(self.distance.checked_sub(1)?)
+    }
+
+    /// Cihazlar birbirine göre yerini korur, gerekirse birlikte içeri kayar.
+    fn seen_from(&self, distance: u8) -> Option<Self> {
+        let mut desk = Self { distance, ..*self };
+        let both = self.rect(Item::Keyboard).union(self.rect(Item::Mouse));
+        let least = -both.min.to_vec2();
+        let most = desk.size() - both.max.to_vec2();
+        let by = ((desk.size() - self.size()) / 2.0).max(least).min(most);
+        for place in [&mut desk.keyboard, &mut desk.mouse] {
+            place[0] += by.x;
+            place[1] += by.y;
+        }
+        desk.fits().then_some(desk)
+    }
+
     /// Cihazın çizimiyle birlikte kapladığı alan.
     pub fn rect(&self, item: Item) -> Rect {
         let ([x, y], size) = match item {
@@ -111,19 +145,23 @@ impl Desk {
 
     fn fits(&self) -> bool {
         let [keyboard, mouse] = [Item::Keyboard, Item::Mouse].map(|item| self.rect(item));
-        let desk = Rect::from_min_size(Pos2::ZERO, SIZE);
+        let desk = Rect::from_min_size(Pos2::ZERO, self.size());
         // Kayan nokta payı: kenara dayanmış cihaz da sığmış sayılır.
         let inside = |rect: Rect| desk.expand(0.01).contains_rect(rect);
-        inside(keyboard) && inside(mouse) && !keyboard.shrink(0.01).intersects(mouse.shrink(0.01))
+        self.distance <= FARTHEST
+            && inside(keyboard)
+            && inside(mouse)
+            && !keyboard.shrink(0.01).intersects(mouse.shrink(0.01))
     }
 
-    /// Cihazı kaydırır. Masadan çıkmaz, ötekinin üstüne binmez; engelin yanından kayar.
+    /// Cihazı kaydırır. Masadan çıkmaz, ötekinin üstüne binmez: varılacak yer boşsa oraya geçer,
+    /// doluysa engelin yanından kayar.
     pub fn shift(&mut self, item: Item, by: Vec2) {
         let rect = self.rect(item);
         let least = -rect.min.to_vec2();
-        let most = SIZE - rect.max.to_vec2();
-        for step in [vec2(by.x, 0.0), vec2(0.0, by.y)] {
-            let step = step.clamp(least.min(Vec2::ZERO), most.max(Vec2::ZERO));
+        let most = self.size() - rect.max.to_vec2();
+        let by = by.clamp(least.min(Vec2::ZERO), most.max(Vec2::ZERO));
+        for step in [by, vec2(by.x, 0.0), vec2(0.0, by.y)] {
             let mut moved = *self;
             let place = match item {
                 Item::Keyboard => &mut moved.keyboard,
@@ -133,6 +171,9 @@ impl Desk {
             place[1] += step.y;
             if moved.fits() {
                 *self = moved;
+                if step == by {
+                    return;
+                }
             }
         }
     }
@@ -432,6 +473,47 @@ mod tests {
     }
 
     #[test]
+    fn a_device_dragged_past_the_other_one_lands_on_its_far_side() {
+        let mut desk = Desk::default().farther().unwrap();
+        desk.shift(Item::Keyboard, vec2(3.0, 0.0));
+        let keyboard = desk.rect(Item::Keyboard);
+        // Klavyenin ortası dolu, solu boş.
+        let mouse = desk.rect(Item::Mouse).center().x;
+        desk.shift(Item::Mouse, vec2(keyboard.center().x - mouse, 0.0));
+        assert!(desk.rect(Item::Mouse).left() > keyboard.center().x);
+        desk.shift(Item::Mouse, vec2(-100.0, 0.0));
+        assert!(desk.rect(Item::Mouse).right() < keyboard.left());
+    }
+
+    #[test]
+    fn looking_from_farther_makes_room_and_keeps_the_devices_together() {
+        let gap =
+            |desk: &Desk| desk.rect(Item::Mouse).center() - desk.rect(Item::Keyboard).center();
+        let near = Desk::default();
+        assert!(near.closer().is_none());
+        let mut far = near;
+        while let Some(next) = far.farther() {
+            assert!((gap(&next) - gap(&near)).length() < 0.01);
+            far = next;
+        }
+        assert_eq!(far.size(), SIZE * 2.0);
+        // Köşeye itilen cihazlar yaklaşınca içeri kayar.
+        far.shift(Item::Mouse, vec2(20.0, 10.0));
+        far.shift(Item::Keyboard, vec2(20.0, 10.0));
+        assert!((gap(&far) - gap(&near)).length() < 0.01);
+        while let Some(next) = far.closer() {
+            assert!(next.fits());
+            far = next;
+        }
+        assert_eq!(far.size(), SIZE);
+        // Aralarındaki uzaklık yakından sığmıyorsa yaklaşılmaz.
+        let mut apart = Desk::default().farther().unwrap();
+        apart.shift(Item::Keyboard, vec2(-100.0, 0.0));
+        apart.shift(Item::Mouse, vec2(100.0, 0.0));
+        assert!(apart.closer().is_none());
+    }
+
+    #[test]
     fn a_broken_file_falls_back_to_the_default_places() {
         for bad in [
             "",
@@ -467,6 +549,7 @@ mod tests {
                 keyboard,
                 mouse,
                 bounce: true,
+                distance: 0,
             };
             assert!(desk.fits(), "{desk:?}");
             let frames = Frames::new(scene(Effect::Static, desk));
@@ -487,7 +570,7 @@ mod tests {
         let below = Desk {
             keyboard: [15.4, 3.75],
             mouse: [15.4, 11.0],
-            bounce: false,
+            ..Desk::default()
         };
         assert!(below.fits());
         let [keyboard, mouse] = scene(Effect::Wave, below).lights(1.0, Some(0.0));
