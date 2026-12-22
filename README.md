@@ -13,6 +13,7 @@
 ## What it does
 
 - **Light across devices.** Drag the keyboard and mouse to where they sit on your desk. The light then flows from one to the other.
+- **Effect speed.** Five steps, from very slow to very fast.
 - **See it first.** The screen shows your own keyboard in the colors it is about to get.
 - **Per-key colors.** Paint keys with a brush.
 - **Mouse and keyboard settings.** DPI stages, polling rate, sleep time, low battery warning and game mode.
@@ -62,9 +63,23 @@ On GNOME, the tray icon needs the AppIndicator extension. The Settings page offe
 
 Lights, DPI and battery work through the OpenRazer driver, which knows [a long list of Razer devices](OPENRAZER.md#device-support). Only the three devices named above have been tried with this app. Light that flows between devices needs a keyboard and a mouse with individually addressable lights.
 
+## How much it uses
+
+| | CPU | RAM | Graphics memory |
+|---|---|---|---|
+| Window open, light moving | about 14% of one core | 139 MB | 68 MB |
+| Window closed, light moving in the background | about 1% of one core | 11 MB | none |
+| OpenRazer service, light moving | about 2.5% of one core | 41 MB | none |
+
+Measured in December 2026 on a Ryzen 7 250 with its built-in Radeon 780M, Fedora 45 and GNOME, with a BlackWidow V4 and a Cobra Pro. The built-in graphics take that memory from normal RAM. The numbers will differ on other computers.
+
 ## Built on OpenRazer
 
 The driver, the service and the device list come from [OpenRazer](https://github.com/openrazer/openrazer), and this repository is a fork of it. If Solid Snek is useful to you, please support them too. Their original README is kept in [OPENRAZER.md](OPENRAZER.md).
+
+## Who made it
+
+Solid Snek is made by [HuseyinEmreTech](https://github.com/HuseyinEmreTech).
 
 ## License
 

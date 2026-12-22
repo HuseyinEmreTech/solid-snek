@@ -13,6 +13,7 @@
 ## Neler yapar?
 
 - **Cihazlar arasında akan ışık.** Klavyeyi ve fareyi masandaki yerlerine sürükle, ışık birinden ötekine geçsin.
+- **Efekt hızı.** Çok yavaştan çok hızlıya beş kademe.
 - **Önce ekranda gör.** Ekranda kendi klavyen, alacağı renklerle görünür.
 - **Tuş tuş renk.** Tuşları fırçayla boya.
 - **Fare ve klavye ayarları.** DPI kademeleri, tepki hızı, uyku süresi, düşük pil uyarısı ve oyun modu.
@@ -62,9 +63,23 @@ GNOME'da tepsi simgesi için AppIndicator eklentisi gerekir. Ayarlar sayfası ku
 
 Işık, DPI ve pil OpenRazer sürücüsüyle çalışır. Sürücü [çok sayıda Razer cihazını](OPENRAZER.md#device-support) tanır, ama bu uygulamayla yalnızca yukarıdaki üç cihaz denendi. Cihazlar arasında akan ışık için, ışıkları tek tek yönetilebilen bir klavye ve fare gerekir.
 
+## Ne kadar kaynak kullanır?
+
+| | CPU | RAM | Ekran kartı belleği |
+|---|---|---|---|
+| Pencere açık, ışık hareketli | bir çekirdeğin yaklaşık %14'ü | 139 MB | 68 MB |
+| Pencere kapalı, ışık arka planda hareketli | bir çekirdeğin yaklaşık %1'i | 11 MB | yok |
+| OpenRazer servisi, ışık hareketli | bir çekirdeğin yaklaşık %2,5'i | 41 MB | yok |
+
+Aralık 2026'da Ryzen 7 250 ve tümleşik Radeon 780M ile, Fedora 45 ve GNOME üzerinde, BlackWidow V4 ve Cobra Pro takılıyken ölçüldü. Tümleşik ekran kartı bu belleği normal RAM'den alır. Başka bilgisayarlarda değerler değişir.
+
 ## OpenRazer üzerine kurulu
 
 Sürücü, servis ve cihaz listesi [OpenRazer](https://github.com/openrazer/openrazer) projesinden gelir, bu depo da onun bir çatalıdır. Solid Snek işine yarıyorsa lütfen onları da destekle. Özgün README dosyaları [OPENRAZER.md](OPENRAZER.md) içinde duruyor.
+
+## Kim yaptı?
+
+Solid Snek'i [HuseyinEmreTech](https://github.com/HuseyinEmreTech) yaptı.
 
 ## Lisans
 
