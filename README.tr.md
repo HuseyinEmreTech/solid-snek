@@ -17,6 +17,9 @@
 - **Önce ekranda gör.** Ekranda kendi klavyen, alacağı renklerle görünür.
 - **Tuş tuş renk.** Tuşları fırçayla boya.
 - **Fare ve klavye ayarları.** DPI kademeleri, tepki hızı, uyku süresi, düşük pil uyarısı ve oyun modu.
+- **Daha çok ışık.** Şarj durumları, kanal başına parlaklık ve LED sayılı ARGB denetleyiciler, üç renkli nefes, yanıp sönme, sade açık ve nabız efektleri, şarj rengi ve logo ışığı.
+- **Daha çok cihaz denetimi.** Makro ışığı, tekerlek kipi, hızlanma ve akıllı kaydırma, yazma/oyun tuş tepkisi, profil LEDleri, HyperPolling alıcı ışıkları ve fare eşleştirme, kupa tutucu durumu.
+- **Servis ayarları.** Ekran koruyucuyla ışıkları kapatma, açılışta geri getirme, kapanışta kapatma ve servisi Ayarlar'dan yeniden başlatma. Cihaz bilgileri seri numarasını, yazılımı, USB kimliğini ve sürücü sürümünü gösterir.
 - **Tepside pil.** Her cihazın kendi simgesi ve yüzdesi vardır. Hangilerinin görüneceğini sen seçersin.
 - **Nari kulaklıklar.** Pil durumu, mikrofon ve ses ayarı, USB alıcısıyla eşleştirme.
 - **Seiren mikrofonlar.** USB mikrofon için sessiz ve düzey ayarı.

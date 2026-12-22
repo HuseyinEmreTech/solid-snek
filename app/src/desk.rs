@@ -270,6 +270,7 @@ impl Scene {
                 self.effect,
                 Effect::None
                     | Effect::Static
+                    | Effect::On
                     | Effect::Reactive
                     | Effect::Ripple
                     | Effect::RippleRandom

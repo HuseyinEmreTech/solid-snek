@@ -94,6 +94,14 @@ pub fn chip(ui: &mut Ui, selected: bool, label: &str) -> bool {
     ui.add(Button::new(label).selected(selected)).clicked()
 }
 
+/// Görünen yazısı kısa kalan ama ekran okuyucuda tam adıyla okunan seçenek düğmesi.
+pub fn chip_named(ui: &mut Ui, selected: bool, label: &str, name: &str) -> bool {
+    let response = ui.add(Button::new(label).selected(selected));
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_label(name));
+    response.clicked()
+}
+
 pub fn tile(ui: &mut Ui, size: Vec2, selected: bool, label: &str, light: &Light<'_>) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size.x, size.y + 26.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
@@ -123,13 +131,28 @@ pub fn tile(ui: &mut Ui, size: Vec2, selected: bool, label: &str, light: &Light<
             StrokeKind::Outside,
         );
     }
-    let (font, ink) = if selected {
-        (theme::bold(14.5), theme::INK)
+    let base = if selected {
+        theme::bold(14.5)
     } else {
-        (FontId::new(14.5, theme::body()), theme::INK)
+        FontId::new(14.5, theme::body())
     };
+    let ink = theme::INK;
+    // Uzun çeviri komşu karonun yazısına binmesin: önce yazı biraz küçülür, yine sığmazsa kısalır.
+    let probe = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), base.clone(), ink);
+    let base_size = base.size;
+    let mut font = base;
+    if probe.size().x > size.x {
+        let factor = (size.x / probe.size().x).clamp(0.78, 1.0);
+        font.size = base_size * factor;
+    }
+    let mut job = eframe::egui::text::LayoutJob::simple_singleline(label.to_owned(), font, ink);
+    job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(size.x);
+    let galley = ui.painter().layout_job(job);
+    let pos = rect.left_bottom() - vec2(0.0, galley.size().y);
     ui.painter()
-        .text(rect.left_bottom(), Align2::LEFT_BOTTOM, label, font, ink);
+        .galley_with_override_text_color(pos, galley, ink);
     focus_ring(ui, &response, bars.expand(3.0), 8);
     response
 }

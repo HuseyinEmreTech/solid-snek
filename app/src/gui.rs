@@ -1,6 +1,7 @@
 //! egui penceresi. D-Bus çağrıları ayrı iş parçacığında yapılır ki pencere donmasın.
 
 mod performance;
+pub(crate) mod service;
 mod settings;
 mod widgets;
 mod window;
@@ -16,8 +17,8 @@ use eframe::egui::{
 
 use crate::audio::{self, Audio, Channel, Control, HeadsetAudio, Microphone};
 use crate::daemon::{
-    Battery, Client, Command, DaemonMissing, Device, Effect, EffectArgs, Rgb, Settings, Snapshot,
-    Zone, ZoneState, run_without_client,
+    Battery, Client, Command, DaemonMissing, Device, Effect, EffectArgs, Rgb, ServiceInfo,
+    Snapshot, Zone, ZoneState, run_without_client,
 };
 use crate::desk::{self, Desk, Item, Scene, Show, Tempo, effect_command};
 use crate::driver::{self, DriverState, GroupState, RepairOutcome, Setup};
@@ -67,6 +68,8 @@ struct Update {
     /// Okunamadıysa `None`; önceki ses durumu geçerlidir.
     audio: Option<Audio>,
     host: Host,
+    /// Yalnızca ses okunduysa `None`.
+    service: Option<service::Status>,
     /// Bu güncellemeden önce çalıştırılan komutların sayısı ve varsa ilk hata.
     commands: usize,
     error: Option<String>,
@@ -157,6 +160,7 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
                 headset: headset.clone(),
                 audio: audio.take(),
                 host: tray::host(),
+                service: None,
                 commands: 0,
                 error: None,
             };
@@ -178,12 +182,24 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
             headset_read = Some(Instant::now());
             read_headset = false;
         }
+        let service = read_devices.then(|| {
+            let info = match &client {
+                Ok(client) => client.service_info(),
+                Err(_) => ServiceInfo::default(),
+            };
+            service::Status {
+                screensaver: info.screensaver,
+                version: info.version,
+                startup: crate::service::read_startup(),
+            }
+        });
         let update = Update {
             state,
             setup,
             headset: headset.clone(),
             audio,
             host: tray::host(),
+            service,
             commands: std::mem::take(&mut done),
             error: error.take(),
         };
@@ -263,7 +279,7 @@ struct Family {
     effects: &'static [Effect],
 }
 
-const FAMILIES: [Family; 9] = [
+const FAMILIES: [Family; 12] = [
     Family {
         name: ("Sabit", "Static"),
         effects: &[Effect::Static],
@@ -285,6 +301,8 @@ const FAMILIES: [Family; 9] = [
         effects: &[
             Effect::BreathSingle,
             Effect::BreathDual,
+            Effect::BreathTriple,
+            Effect::BreathMono,
             Effect::BreathRandom,
         ],
     },
@@ -305,10 +323,33 @@ const FAMILIES: [Family; 9] = [
         effects: &[Effect::Ripple, Effect::RippleRandom],
     },
     Family {
+        name: ("Yanıp sönen", "Blinking"),
+        effects: &[Effect::Blinking],
+    },
+    Family {
+        name: ("Sürekli açık", "Always on"),
+        effects: &[Effect::On],
+    },
+    Family {
+        name: ("Nabız", "Pulsate"),
+        effects: &[Effect::Pulsate],
+    },
+    Family {
         name: ("Kapalı", "Off"),
         effects: &[Effect::None],
     },
 ];
+
+/// Aile içindeki türev düğmesinin adı.
+fn variant_label(effect: Effect) -> (&'static str, &'static str) {
+    match effect {
+        Effect::BreathTriple => ("Üç renk", "Three colors"),
+        Effect::BreathMono => ("Varsayılan", "Default"),
+        Effect::BreathRandom | Effect::Starlight | Effect::RippleRandom => ("Rastgele", "Random"),
+        effect if effect.color_count() == 1 => ("Tek renk", "One color"),
+        _ => ("İki renk", "Two colors"),
+    }
+}
 
 struct App {
     commands: Sender<Command>,
@@ -342,6 +383,10 @@ struct App {
     page: Page,
     preferences: Preferences,
     tray_action: settings::Action,
+    service: service::State,
+    charge_effect: HashMap<String, bool>,
+    charge_colour: Rgb,
+    pair_choice: HashMap<String, u16>,
     motion: bool,
     focused: bool,
     /// Daemon unuttuğu için tuş renkleri açılışta bir kez geri gönderilir.
@@ -393,6 +438,10 @@ impl App {
             page: Page::Device,
             preferences,
             tray_action: settings::Action::Idle,
+            service: service::State::default(),
+            charge_effect: HashMap::new(),
+            charge_colour: EffectArgs::default().color,
+            pair_choice: HashMap::new(),
             motion,
             focused: true,
             keys_restored: false,
@@ -429,6 +478,9 @@ impl App {
             let busy = self.waiting > 0
                 || !self.pending.is_empty()
                 || ctx.input(|input| input.pointer.any_down());
+            if let Some(service) = update.service.filter(|_| !busy) {
+                self.service.status = service;
+            }
             if let Some(audio) = update.audio {
                 if !busy || audio.headset.is_none() {
                     self.audio = audio.headset;
@@ -539,6 +591,7 @@ impl eframe::App for App {
         self.receive_pairing();
         self.receive_setup();
         self.receive_tray_action();
+        self.receive_service_action();
         // Sayfalar hem duruma hem uygulamaya yazdığı için durum geçici olarak dışarı alınır.
         let mut state = self.state.take();
 
@@ -574,8 +627,12 @@ impl eframe::App for App {
                             self.host,
                             devices,
                             self.headset.as_ref(),
-                            &mut self.pairing,
-                            &mut self.tray_action,
+                            settings::Context {
+                                pairing: &mut self.pairing,
+                                action: &mut self.tray_action,
+                                service: &mut self.service,
+                                error: self.command_error.as_deref(),
+                            },
                         );
                     });
             }
@@ -1160,7 +1217,8 @@ impl App {
             return;
         };
 
-        let has_performance = device.dpi.is_some() || device.settings != Settings::default();
+        // Cihaz sayfasında her zaman "Bu cihaz" bilgisi var.
+        let has_performance = true;
         let has_light = !device.zones.is_empty();
         let shown = match self.tab {
             Tab::Performance if has_performance => Tab::Performance,
@@ -1217,7 +1275,7 @@ impl App {
                 let Some(device) = selected_device(snapshot, self.selected.as_deref()) else {
                     return;
                 };
-                for command in performance::page(ui, device) {
+                for command in performance::page(ui, device, &mut self.pair_choice) {
                     self.queue(command);
                 }
             }
@@ -1246,6 +1304,9 @@ impl App {
         if let Some(percent) = shown.brightness.filter(|_| shown.brightness != before) {
             let mouse = &mut snapshot.devices[mouse];
             for state in &mut mouse.zones {
+                if state.zone.shows_charge() {
+                    continue;
+                }
                 if let Some(brightness) = &mut state.brightness {
                     *brightness = percent;
                     self.queue(Command::Brightness {
@@ -1435,7 +1496,7 @@ impl App {
             .frame(Frame::new().inner_margin(Margin::symmetric(MARGIN, 14)))
             .show(ui, |ui| {
                 if device.zones.len() > 1 {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         for state in &device.zones {
                             if chip(ui, state.zone == zone, state.zone.label()) {
                                 zone = state.zone;
@@ -1585,9 +1646,69 @@ impl App {
             if changed {
                 let percent = *percent;
                 self.queue(Command::Brightness {
-                    serial,
+                    serial: serial.clone(),
                     zone,
                     percent,
+                });
+            }
+        }
+        if zone == Zone::Main && (device.charge_effect || device.charge_colour) {
+            ui.add_space(8.0);
+            if device.charge_effect {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t("Şarj ışığı", "Charging light"));
+                    let selected = self.charge_effect.get(&serial).copied();
+                    for (value, label) in [
+                        (false, t("Cihaz efekti", "Device effect")),
+                        (true, t("Şarj rengi", "Charge color")),
+                    ] {
+                        if chip(ui, selected == Some(value), label) {
+                            self.charge_effect.insert(serial.clone(), value);
+                            self.queue(Command::ChargeEffect {
+                                serial: serial.clone(),
+                                colour: value,
+                            });
+                        }
+                    }
+                });
+            }
+            if device.charge_colour {
+                if device.charge_effect {
+                    ui.add_space(4.0);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if color_field(
+                        ui,
+                        t("Şarj rengini seç", "Pick charge color"),
+                        &mut self.charge_colour.0,
+                    ) {
+                        self.queue(Command::ChargeColour {
+                            serial: serial.clone(),
+                            colour: self.charge_colour,
+                        });
+                    }
+                });
+            }
+        }
+        let has_logo_zone = device.zones.iter().any(|state| state.zone == Zone::Logo);
+        if (zone == Zone::Logo || !has_logo_zone)
+            && let Some(active) = &mut device.logo_active
+        {
+            ui.add_space(8.0);
+            let changed = switch_row(
+                ui,
+                active,
+                t("Logo ışığı", "Logo light"),
+                t(
+                    "Kapalıyken logo yanmaz.",
+                    "The logo stays dark when this is off.",
+                ),
+            )
+            .changed();
+            if changed {
+                self.queue(Command::LogoActive {
+                    serial,
+                    active: *active,
                 });
             }
         }
@@ -1769,12 +1890,8 @@ fn effect_controls(ui: &mut Ui, state: &mut ZoneState) -> bool {
             if !state.effects.contains(variant) {
                 continue;
             }
-            let label = match variant.color_count() {
-                0 => t("Rastgele", "Random"),
-                1 => t("Tek renk", "One color"),
-                _ => t("İki renk", "Two colors"),
-            };
-            if chip(ui, *variant == effect, label) {
+            let (turkish, english) = variant_label(*variant);
+            if chip(ui, *variant == effect, t(turkish, english)) {
                 effect = *variant;
                 changed = true;
             }
@@ -1822,7 +1939,7 @@ fn effect_controls(ui: &mut Ui, state: &mut ZoneState) -> bool {
     match effect.color_count() {
         0 => {}
         1 => changed |= color_field(ui, t("Renk", "Color"), &mut args.color.0),
-        _ => {
+        2 => {
             changed |= color_field(ui, t("1. renk", "Color 1"), &mut args.color.0);
             if width < 640.0 {
                 ui.end_row();
@@ -1830,6 +1947,17 @@ fn effect_controls(ui: &mut Ui, state: &mut ZoneState) -> bool {
                 ui.add_space(14.0);
             }
             changed |= color_field(ui, t("2. renk", "Color 2"), &mut args.color2.0);
+        }
+        _ => {
+            changed |= color_field(ui, t("1. renk", "Color 1"), &mut args.color.0);
+            if width < 700.0 {
+                ui.end_row();
+            } else {
+                ui.add_space(14.0);
+            }
+            changed |= color_field(ui, t("2. renk", "Color 2"), &mut args.color2.0);
+            ui.end_row();
+            changed |= color_field(ui, t("3. renk", "Color 3"), &mut args.color3.0);
         }
     }
     let note = match effect {
@@ -2043,6 +2171,26 @@ impl App {
         }
     }
 
+    fn receive_service_action(&mut self) {
+        if let service::Action::Running(receiver) = &self.service.action {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    self.service.action = service::Action::Finished(result);
+                    self.queue(Command::Refresh);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    let message = t(
+                        "servis işlemi yarıda kesildi",
+                        "the service action was interrupted",
+                    );
+                    self.service.action = service::Action::Finished(Err(message.to_owned()));
+                    self.queue(Command::Refresh);
+                }
+            }
+        }
+    }
+
     fn receive_tray_action(&mut self) {
         if let settings::Action::Running(result) = &self.tray_action {
             match result.try_recv() {
@@ -2075,7 +2223,7 @@ impl App {
             Frame::new()
                 .inner_margin(Margin::symmetric(MARGIN, 20))
                 .show(ui, |ui| {
-                    ui.set_max_width(720.0);
+                    ui.set_max_width(ui.available_width().min(720.0));
                     ui.label(RichText::new(title).font(theme::display(30.0)));
                     ui.add_space(8.0);
                     ui.label(RichText::new(status).color(theme::MUTED));
@@ -2124,7 +2272,7 @@ impl App {
             Frame::new()
                 .inner_margin(Margin::symmetric(MARGIN, 20))
                 .show(ui, |ui| {
-                    ui.set_max_width(720.0);
+                    ui.set_max_width(ui.available_width().min(720.0));
                     ui.label(RichText::new(title).font(theme::display(30.0)));
                     ui.add_space(8.0);
                     ui.label(

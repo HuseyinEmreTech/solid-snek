@@ -1,7 +1,10 @@
 use egui_kittest::{Harness, kittest::Queryable};
 
 use super::*;
-use crate::daemon::{Dpi, DpiStages, PollRate, Setting};
+use crate::daemon::{
+    ChannelState, Channels, Dpi, DpiStages, HyperPolling, PollRate, ProfileLed, ProfileLeds,
+    Setting, Settings,
+};
 use crate::driver::{Distro, DriverState, GroupState, RepairOutcome, Setup};
 use crate::lang::Language;
 
@@ -58,6 +61,22 @@ fn cobra() -> Device {
         layout: None,
         keys: None,
         frames: true,
+        image_url: None,
+        vid_pid: None,
+        driver_version: None,
+        logo_active: None,
+        charge_effect: false,
+        charge_colour: false,
+        channels: None,
+        profile_leds: None,
+        macro_mode: None,
+        macro_effect: None,
+        scroll_mode: None,
+        scroll_acceleration: None,
+        scroll_smart_reel: None,
+        keyswitch_optimization: None,
+        hyper_polling: None,
+        mug: None,
     }
 }
 
@@ -81,6 +100,22 @@ fn blackwidow() -> Device {
         layout: Some("tr_TR".into()),
         keys: Some(KeyColors::rainbow((8, 23))),
         frames: true,
+        image_url: None,
+        vid_pid: None,
+        driver_version: None,
+        logo_active: None,
+        charge_effect: false,
+        charge_colour: false,
+        channels: None,
+        profile_leds: None,
+        macro_mode: None,
+        macro_effect: None,
+        scroll_mode: None,
+        scroll_acceleration: None,
+        scroll_smart_reel: None,
+        keyswitch_optimization: None,
+        hyper_polling: None,
+        mug: None,
     }
 }
 
@@ -252,6 +287,7 @@ fn update(state: Result<Snapshot, Trouble>, commands: usize) -> Update {
         }),
         audio: Some(all_audio()),
         host: Host::Present,
+        service: Some(service::Status::default()),
         commands,
         error: None,
     }
@@ -1409,6 +1445,510 @@ fn setup_bench(setup: Setup, repair: RepairState, join: JoinState, size: [f32; 2
     bench
 }
 
+fn charging_pad() -> Device {
+    let effects = [
+        Effect::None,
+        Effect::Static,
+        Effect::Spectrum,
+        Effect::Wave,
+        Effect::BreathRandom,
+        Effect::BreathSingle,
+        Effect::BreathDual,
+    ];
+    let mut device = blackwidow();
+    device.serial = "CP1".into();
+    device.name = "Razer Charging Pad Chroma".into();
+    device.kind = "accessory".into();
+    device.firmware = Some("v1.0".into());
+    device.dpi = None;
+    device.settings = Settings::default();
+    device.keys = None;
+    device.layout = None;
+    device.zones = vec![
+        zone(Zone::Main, &effects, Effect::Static),
+        zone(Zone::Charging, &effects, Effect::Static),
+        zone(Zone::FastCharging, &effects, Effect::Wave),
+        zone(Zone::FullyCharged, &effects, Effect::Spectrum),
+    ];
+    device
+}
+
+fn argb() -> Device {
+    let effects = [
+        Effect::None,
+        Effect::Static,
+        Effect::Spectrum,
+        Effect::Wave,
+        Effect::BreathSingle,
+        Effect::BreathDual,
+        Effect::BreathRandom,
+    ];
+    let mut device = blackwidow();
+    device.serial = "AR1".into();
+    device.name = "Razer Chroma Addressable RGB Controller".into();
+    device.kind = "accessory".into();
+    device.firmware = Some("v1.0".into());
+    device.dpi = None;
+    device.settings = Settings::default();
+    device.keys = None;
+    device.layout = None;
+    device.zones = vec![zone(Zone::Main, &effects, Effect::Static)];
+    device.channels = Some(Channels {
+        count: 2,
+        entries: vec![
+            ChannelState {
+                number: 1,
+                brightness: Some(60.0),
+                size: Some(24),
+            },
+            ChannelState {
+                number: 2,
+                brightness: Some(30.0),
+                size: Some(16),
+            },
+        ],
+    });
+    device
+}
+
+fn many_features() -> Device {
+    let mut device = blackwidow();
+    device.serial = "ALL1".into();
+    device.name = "Razer Huntsman V2".into();
+    device.firmware = Some("v1.2".into());
+    device.dpi = None;
+    device.settings = Settings::default();
+    device.zones = vec![
+        zone(Zone::Main, &Effect::ALL, Effect::Static),
+        zone(
+            Zone::Logo,
+            &[Effect::None, Effect::Static, Effect::Blinking, Effect::On],
+            Effect::Static,
+        ),
+        zone(
+            Zone::Scroll,
+            &[Effect::None, Effect::Static, Effect::Blinking, Effect::On],
+            Effect::Static,
+        ),
+    ];
+    device.macro_mode = Some(false);
+    device.macro_effect = Some(0);
+    device.keyswitch_optimization = Some(false);
+    device.scroll_mode = Some(false);
+    device.scroll_acceleration = Some(false);
+    device.scroll_smart_reel = Some(false);
+    device.profile_leds = Some(ProfileLeds {
+        red: Some(true),
+        green: Some(false),
+        blue: Some(false),
+    });
+    device.channels = Some(Channels {
+        count: 2,
+        entries: vec![
+            ChannelState {
+                number: 1,
+                brightness: Some(60.0),
+                size: Some(24),
+            },
+            ChannelState {
+                number: 2,
+                brightness: Some(30.0),
+                size: Some(16),
+            },
+        ],
+    });
+    device.hyper_polling = Some(HyperPolling {
+        led: Some(1),
+        multi: Some([1, 2, 3]),
+        pair: true,
+        unpair: true,
+    });
+    device.mug = Some(false);
+    device.charge_effect = true;
+    device.charge_colour = true;
+    device.logo_active = Some(true);
+    device.vid_pid = Some((0x1532, 0x026c));
+    device.driver_version = Some("1.0.7".into());
+    device.image_url = Some("https://example.test/device.png".into());
+    device
+}
+
+#[test]
+fn light_page_sends_the_new_effects_and_keeps_three_colors() {
+    let mut device = blackwidow();
+    device.keys = None;
+    device.zones = vec![zone(
+        Zone::Main,
+        &[
+            Effect::None,
+            Effect::Static,
+            Effect::BreathTriple,
+            Effect::Blinking,
+            Effect::On,
+            Effect::Pulsate,
+        ],
+        Effect::Static,
+    )];
+    let mut bench = Bench::new(with(vec![device]));
+    let args = || EffectArgs {
+        color: BLUE,
+        ..EffectArgs::default()
+    };
+    bench.click(t("Nefes", "Breathing"));
+    assert_eq!(bench.sent(), [effect("KB1", Effect::BreathTriple, args())]);
+    bench.harness.get_by_label(t("3. renk", "Color 3"));
+    bench.click(t("Yanıp sönen", "Blinking"));
+    assert_eq!(bench.sent(), [effect("KB1", Effect::Blinking, args())]);
+    bench.click(t("Sürekli açık", "Always on"));
+    assert_eq!(bench.sent(), [effect("KB1", Effect::On, args())]);
+    bench.click(t("Nabız", "Pulsate"));
+    assert_eq!(bench.sent(), [effect("KB1", Effect::Pulsate, args())]);
+    bench.click(t("Kapalı", "Off"));
+    assert_eq!(bench.sent(), [effect("KB1", Effect::None, args())]);
+}
+
+#[test]
+fn charging_zone_gets_its_own_effect() {
+    let mut bench = Bench::new(with(vec![charging_pad()]));
+    bench.click(t("Şarj oluyor", "Charging"));
+    bench.click(t("Spektrum", "Spectrum"));
+    assert_eq!(
+        bench.sent(),
+        [Command::Effect {
+            serial: "CP1".into(),
+            zone: Zone::Charging,
+            effect: Effect::Spectrum,
+            args: blue(),
+        }]
+    );
+}
+
+#[test]
+fn logo_light_and_charge_controls_send_commands() {
+    let mut device = many_features();
+    device.zones[0].current = Some(Effect::None);
+    let mut bench = Bench::new(with(vec![device]));
+    bench.click(t("Şarj rengi", "Charge color"));
+    assert_eq!(
+        bench.sent(),
+        [Command::ChargeEffect {
+            serial: "ALL1".into(),
+            colour: true,
+        }]
+    );
+    bench.click("#FF0000");
+    assert_eq!(
+        bench.sent(),
+        [Command::ChargeColour {
+            serial: "ALL1".into(),
+            colour: Rgb([255, 0, 0]),
+        }]
+    );
+    bench.click(t("Logo", "Logo"));
+    bench.click(t("Logo ışığı", "Logo light"));
+    assert_eq!(
+        bench.sent(),
+        [Command::LogoActive {
+            serial: "ALL1".into(),
+            active: false,
+        }]
+    );
+}
+
+#[test]
+fn performance_page_sends_all_new_device_settings() {
+    let mut bench = Bench::new(with(vec![many_features()]));
+    bench.click(t("Performans", "Performance"));
+    assert!(bench.sent().is_empty(), "opening the page sent commands");
+
+    bench.click(t("Makro ışığı", "Macro light"));
+    assert_eq!(
+        bench.sent(),
+        [Command::Setting {
+            serial: "ALL1".into(),
+            setting: Setting::MacroMode(true),
+        }]
+    );
+    bench.click(t("Yanıp sönen", "Blinking"));
+    assert_eq!(
+        bench.sent(),
+        [Command::Setting {
+            serial: "ALL1".into(),
+            setting: Setting::MacroEffect(1),
+        }]
+    );
+    bench.click(t("Oyun", "Gaming"));
+    assert_eq!(
+        bench.sent(),
+        [Command::Setting {
+            serial: "ALL1".into(),
+            setting: Setting::KeyswitchOptimization(true),
+        }]
+    );
+    bench.click(t("Serbest dönüş", "Free spin"));
+    assert_eq!(
+        bench.sent(),
+        [Command::Setting {
+            serial: "ALL1".into(),
+            setting: Setting::ScrollMode(true),
+        }]
+    );
+    bench.click(t("Hızlanma", "Acceleration"));
+    assert_eq!(
+        bench.sent(),
+        [Command::Setting {
+            serial: "ALL1".into(),
+            setting: Setting::ScrollAcceleration(true),
+        }]
+    );
+    bench.click(t("Akıllı kaydırma", "Smart reel"));
+    assert_eq!(
+        bench.sent(),
+        [Command::Setting {
+            serial: "ALL1".into(),
+            setting: Setting::ScrollSmartReel(true),
+        }]
+    );
+    bench
+        .harness
+        .get_by_label(t("Yeşil", "Green"))
+        .click_accesskit();
+    bench.harness.run_steps(1);
+    assert_eq!(
+        bench.sent(),
+        [Command::ProfileLed {
+            serial: "ALL1".into(),
+            led: ProfileLed::Green,
+            on: true,
+        }]
+    );
+
+    bench
+        .harness
+        .get_by_label(t("Pil", "Battery"))
+        .click_accesskit();
+    bench.harness.run_steps(1);
+    assert_eq!(
+        bench.sent(),
+        [Command::HyperPollingLed {
+            serial: "ALL1".into(),
+            mode: 2,
+        }]
+    );
+    let light1 = t("Işık 1", "Light 1");
+    bench
+        .harness
+        .get_by_label(&format!("{light1}: {}", t("Hız", "Rate")))
+        .click_accesskit();
+    bench.harness.run_steps(1);
+    assert_eq!(
+        bench.sent(),
+        [Command::HyperPollingMultiLed {
+            serial: "ALL1".into(),
+            modes: [3, 2, 3],
+        }]
+    );
+
+    assert!(bench.sent().is_empty());
+    bench
+        .harness
+        .get_by_label(t("Eşleştir", "Pair"))
+        .click_accesskit();
+    bench.harness.run_steps(1);
+    assert_eq!(
+        bench.sent(),
+        [Command::HyperPollingPair {
+            serial: "ALL1".into(),
+            pid: 0x00A6,
+        }]
+    );
+    bench
+        .harness
+        .get_by_label("DeathAdder V3 Pro")
+        .click_accesskit();
+    bench.harness.run_steps(1);
+    assert!(bench.sent().is_empty(), "choosing a mouse sent a command");
+    bench
+        .harness
+        .get_by_label(t("Eşleştir", "Pair"))
+        .click_accesskit();
+    bench.harness.run_steps(1);
+    assert_eq!(
+        bench.sent(),
+        [Command::HyperPollingPair {
+            serial: "ALL1".into(),
+            pid: 0x00B7,
+        }]
+    );
+    bench
+        .harness
+        .get_by_label(t("Eşleşmeyi kaldır", "Unpair"))
+        .click_accesskit();
+    bench.harness.run_steps(1);
+    assert_eq!(
+        bench.sent(),
+        [Command::HyperPollingUnpair {
+            serial: "ALL1".into(),
+            pid: 0x00B7,
+        }]
+    );
+
+    let brightness = fill(t("Kanal {} parlaklığı", "Channel {} brightness"), &["1"]);
+    bench
+        .harness
+        .get_by_label(&brightness)
+        .set_value_accesskit(70.0);
+    bench.harness.run();
+    match bench.sent().as_slice() {
+        [
+            Command::ChannelBrightness {
+                serial,
+                channel,
+                percent,
+            },
+        ] => {
+            assert_eq!(serial, "ALL1");
+            assert_eq!(*channel, 1);
+            assert!((*percent - 70.0).abs() < 0.01, "{percent}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let size = fill(t("Kanal {} LED sayısı", "Channel {} LED count"), &["2"]);
+    bench.harness.get_by_label(&size).set_value_accesskit(42.0);
+    bench.harness.run();
+    assert_eq!(
+        bench.sent(),
+        [Command::ChannelSize {
+            serial: "ALL1".into(),
+            channel: 2,
+            size: 42,
+        }]
+    );
+}
+
+#[test]
+fn logo_light_is_available_without_a_logo_zone() {
+    let mut device = cobra();
+    device.zones.truncate(1);
+    device.logo_active = Some(true);
+    let mut bench = Bench::new(with(vec![device]));
+    bench.click(t("Logo ışığı", "Logo light"));
+    assert_eq!(
+        bench.sent(),
+        [Command::LogoActive {
+            serial: "PM1".into(),
+            active: false,
+        }]
+    );
+}
+
+#[test]
+fn controls_are_absent_when_the_device_lacks_them() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click(t("Performans", "Performance"));
+    for label in [
+        t("Makro ışığı", "Macro light"),
+        t("Tekerlek", "Scroll wheel"),
+        t("Alıcı ışığı", "Receiver light"),
+        t("Işık kanalları", "Light channels"),
+        t("Profil ışıkları", "Profile lights"),
+        t("Kupa", "Mug"),
+    ] {
+        assert!(bench.harness.query_by_label(label).is_none(), "{label}");
+    }
+    bench
+        .harness
+        .get_by_label(t("Bu cihaz", "About this device"));
+}
+
+fn service_bench() -> Bench {
+    let mut update = update(with(vec![cobra()]), 0);
+    update.service = Some(service::Status {
+        screensaver: Some(true),
+        version: Some("3.12.0".into()),
+        startup: service::Startup {
+            restore_persistence: true,
+            devices_off_on_shutdown: false,
+        },
+    });
+    Bench::from_update(update, [1180.0, 782.0])
+}
+
+#[test]
+fn service_settings_send_commands_and_show_the_daemon_version() {
+    let mut bench = service_bench();
+    bench.click_settings();
+    bench.harness.get_by_label(t("Servis", "Service"));
+    bench.harness.get_by_label(&fill(
+        t("Servis sürümü {}", "Service version {}"),
+        &["3.12.0"],
+    ));
+
+    bench.click(t(
+        "Ekran koruyucu açılınca ışıkları kapat",
+        "Turn lights off with the screensaver",
+    ));
+    assert_eq!(bench.sent(), [Command::Screensaver(false)]);
+    bench.click(t(
+        "Açılışta ışıkları geri getir",
+        "Restore lights at startup",
+    ));
+    assert_eq!(
+        bench.sent(),
+        [Command::SaveService {
+            key: service::StartupKey::RestorePersistence,
+            value: false,
+        }]
+    );
+    bench.click(t("Kapanışta ışıkları kapat", "Turn lights off on shutdown"));
+    assert_eq!(
+        bench.sent(),
+        [Command::SaveService {
+            key: service::StartupKey::DevicesOffOnShutdown,
+            value: true,
+        }]
+    );
+}
+
+#[test]
+fn restarting_the_service_is_explicit_and_shows_a_spinner() {
+    let mut bench = service_bench();
+    bench.click_settings();
+    bench.harness.state_mut().service.run_restart = || {
+        std::thread::sleep(SLOW);
+        Ok(())
+    };
+    let button = t("Servisi yeniden başlat", "Restart service");
+    bench.harness.get_by_label(button).click();
+    bench.harness.run_steps(2);
+    assert!(matches!(
+        bench.harness.state().service.action,
+        service::Action::Running(_)
+    ));
+    bench
+        .harness
+        .get_by_label(t("Servis yeniden başlatılıyor", "Restarting the service"));
+    for _ in 0..1000 {
+        if !matches!(
+            bench.harness.state().service.action,
+            service::Action::Running(_)
+        ) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        bench.harness.step();
+    }
+    bench.harness.run_steps(2);
+    assert!(!matches!(
+        bench.harness.state().service.action,
+        service::Action::Running(_)
+    ));
+    bench
+        .harness
+        .get_by_label(t("Servis yeniden başlatıldı.", "The service restarted."));
+    assert!(bench.sent().contains(&Command::Refresh));
+}
+
 /// Görünümü elle kontrol etmek için: `cargo test screenshots -- --ignored`
 /// Başka dil için başına `SNEK_TEST_LANG=ar` (ya da `hi`, `bn`, `zh`, `ru` …) eklenir.
 #[test]
@@ -1479,6 +2019,41 @@ fn screenshots() {
     dark.zones[0].brightness = Some(0.0);
     let mut bench = Bench::new(with(vec![dark]));
     shot(&mut bench, "mouse-brightness-zero");
+
+    for (suffix, size) in [("", [1180.0, 782.0]), ("-small-window", [900.0, 642.0])] {
+        let mut bench = Bench::sized(with(vec![many_features()]), size);
+        shot(&mut bench, &format!("many-controls-light{suffix}"));
+        bench.click(t("Performans", "Performance"));
+        shot(&mut bench, &format!("many-controls{suffix}"));
+        bench
+            .harness
+            .get_by_label(t("Bu cihaz", "About this device"))
+            .scroll_to_me();
+        bench.harness.run();
+        shot(&mut bench, &format!("many-controls-bottom{suffix}"));
+
+        let mut bench = Bench::sized(with(vec![charging_pad()]), size);
+        bench.click(t("Şarj oluyor", "Charging"));
+        shot(&mut bench, &format!("charging-dock{suffix}"));
+
+        let mut bench = Bench::sized(with(vec![argb()]), size);
+        bench.click(t("Performans", "Performance"));
+        shot(&mut bench, &format!("argb-controller{suffix}"));
+
+        // Boyutu değiştirmek için aynı içerikle yeniden kur.
+        let mut update = update(with(vec![cobra()]), 0);
+        update.service = Some(service::Status {
+            screensaver: Some(true),
+            version: Some("3.12.0".into()),
+            startup: service::Startup {
+                restore_persistence: true,
+                devices_off_on_shutdown: false,
+            },
+        });
+        let mut bench = Bench::from_update(update, size);
+        bench.click_settings();
+        shot(&mut bench, &format!("settings-service{suffix}"));
+    }
 
     let mut bench = Bench::sized(with(vec![wave(), cobra()]), [900.0, 642.0]);
     shot(&mut bench, "desk-small-window");
