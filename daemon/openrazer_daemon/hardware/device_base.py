@@ -36,7 +36,6 @@ class RazerDevice(DBusService):
     USB_VID: int
     USB_PID: int
     HAS_MATRIX = False
-    DEDICATED_MACRO_KEYS = False
     MATRIX_DIMS: Optional[list[int]] = None
     POLL_RATES: Optional[list[int]] = None
     DPI_MAX: Optional[int] = None
@@ -153,9 +152,6 @@ class RazerDevice(DBusService):
             ('razer.device.misc', 'resumeDevice', self.resume_device, None, None),
             ('razer.device.misc', 'getVidPid', self.get_vid_pid, None, 'ai'),
             ('razer.device.misc', 'getDriverVersion', openrazer_daemon.dbus_services.dbus_methods.version, None, 's'),
-            ('razer.device.misc', 'hasDedicatedMacroKeys', self.dedicated_macro_keys, None, 'b'),
-            # Deprecated API, but kept for backwards compatibility
-            ('razer.device.misc', 'getRazerUrls', self.get_image_json, None, 's'),
 
             ('razer.device.lighting.chroma', 'restoreLastEffect', self.restore_effect, None, None),
         }
@@ -324,6 +320,13 @@ class RazerDevice(DBusService):
         if 'get_battery' in self.METHODS:
             self._init_battery_manager()
 
+        try:
+            driver_mode_default = self.DRIVER_MODE
+            self.DRIVER_MODE = self.config.getboolean(f"Device:{self.serial}", "driver_mode")
+            self.logger.info('Overriding DRIVER_MODE with "%s" from config (default: "%s")', self.DRIVER_MODE, driver_mode_default)
+        except (configparser.NoSectionError, configparser.NoOptionError):
+            pass
+
         if self.DRIVER_MODE:
             self.logger.info('Setting device to "driver" mode. Daemon will handle special functionality')
             self.set_device_mode(0x03, 0x00)  # Driver mode
@@ -354,15 +357,6 @@ class RazerDevice(DBusService):
 
         self.notify_observers(tuple(payload))
 
-    def dedicated_macro_keys(self):
-        """
-        Returns if the device has dedicated macro keys
-
-        :return: Macro keys
-        :rtype: bool
-        """
-        return self.DEDICATED_MACRO_KEYS
-
     def restore_dpi_poll_rate(self):
         """
         Set the device DPI & poll rate to the saved value
@@ -377,7 +371,10 @@ class RazerDevice(DBusService):
                 self.logger.warning("Constraining DPI Y to maximum of " + str(self.DPI_MAX) + " because stored value " + str(self.dpi[1]) + " is larger.")
                 self.dpi[1] = self.DPI_MAX
 
-            dpi_func(self.dpi[0], self.dpi[1])
+            try:
+                dpi_func(self.dpi[0], self.dpi[1])
+            except OSError:
+                self.logger.exception("Failed to restore DPI!")
 
         poll_rate_func = getattr(self, "setPollRate", None)
         if poll_rate_func is not None:
@@ -386,7 +383,10 @@ class RazerDevice(DBusService):
                 self.logger.warning("Constraining poll rate because stored value " + str(self.poll_rate) + " is not available.")
                 self.poll_rate = min(self.POLL_RATES, key=lambda x: abs(x - self.poll_rate))
 
-            poll_rate_func(self.poll_rate)
+            try:
+                poll_rate_func(self.poll_rate)
+            except OSError:
+                self.logger.exception("Failed to restore poll rate!")
 
     def restore_brightness(self):
         """
@@ -411,7 +411,10 @@ class RazerDevice(DBusService):
                     bright_func = getattr(self, "set" + self.capitalize_first_char(i) + "Brightness", None)
 
                 if bright_func is not None:
-                    bright_func(self.zone[i]["brightness"])
+                    try:
+                        bright_func(self.zone[i]["brightness"])
+                    except OSError:
+                        self.logger.exception("Failed to restore brightness!")
 
     def disable_brightness(self):
         """
@@ -1101,16 +1104,8 @@ class RazerDevice(DBusService):
         result = [self.USB_VID, self.USB_PID]
         return result
 
-    def get_image_json(self):
-        # Deprecated API, but kept for backwards compatibility
-        return json.dumps({
-            "top_img": self.get_device_image(),
-            "side_img": self.get_device_image(),
-            "perspective_img": self.get_device_image()
-        })
-
-    def get_device_image(self):
-        return self.DEVICE_IMAGE
+    def get_device_image(self) -> str:
+        return self.DEVICE_IMAGE or ""
 
     def load_methods(self):
         """

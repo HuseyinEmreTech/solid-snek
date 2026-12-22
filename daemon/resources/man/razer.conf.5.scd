@@ -33,6 +33,9 @@ The *[Startup]* section in the configuration file contains values to be used dur
 *devices_off_on_screensaver* _bool_
 	This flag specifies if the functionality to turn off razer devices when the screensaver is activated is active when the daemon starts.
 
+*devices_off_on_shutdown* _bool_
+	This flag specifies if razer devices should be turned off when the daemon is stopped, e.g. on system shutdown or reboot.
+
 *battery_notifier* _bool_
 	This flag specifies that notifications should be shown regularly with the remaining battery level.
 
@@ -47,6 +50,13 @@ The *[Startup]* section in the configuration file contains values to be used dur
 
 *persistence_dual_boot_quirk* _bool_
 	This flag specifies whether the persisted effect is applied twice to address a quirk with newer devices that were last changed by Razer Synapse on Windows. Only applicable with restore_persistence = True.
+
+## DEVICE
+
+Additional per-device sections can be defined with the name "Device:XXXX" where XXXX is the serial number of your device.
+
+*driver_mode* _bool_
+	This flag specifies an override whether the device should be switched into "driver mode" (as opposed to keeping it in "device mode"). Ideally the OpenRazer stack should support all functionality in software and support the devices being in driver mode, but that's not the case for a wide variety of devices yet, especially mice. However some users may want to explicitly force a device into driver mode to enable some functionality like horizontal scrolling.
 
 # SEE ALSO
 

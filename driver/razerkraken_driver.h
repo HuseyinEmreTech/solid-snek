@@ -10,18 +10,20 @@
 #define USB_DEVICE_ID_RAZER_KRAKEN 0x0504 // Codename Rainie
 #define USB_DEVICE_ID_RAZER_KRAKEN_CLASSIC_ALT 0x0506
 #define USB_DEVICE_ID_RAZER_KRAKEN_V2 0x0510 // Codename Kylie
+#define USB_DEVICE_ID_RAZER_KRAKEN_TE 0x0520
 #define USB_DEVICE_ID_RAZER_KRAKEN_ULTIMATE 0x0527
 #define USB_DEVICE_ID_RAZER_KRAKEN_KITTY_V2 0x0560
-#define USB_DEVICE_ID_RAZER_NARI_ULTIMATE 0x051a
-#define USB_DEVICE_ID_RAZER_NARI 0x051b
-#define USB_DEVICE_ID_RAZER_NARI_ESSENTIAL 0x051c
+#define USB_DEVICE_ID_RAZER_NARI_ULTIMATE 0x051A
+#define USB_DEVICE_ID_RAZER_NARI 0x051B
+#define USB_DEVICE_ID_RAZER_NARI_ESSENTIAL 0x051C
 
 #define USB_INTERFACE_PROTOCOL_NONE 0
 
 // #define RAZER_KRAKEN_V2_REPORT_LEN ?
 
 struct razer_kraken_device {
-    struct usb_device *usb_dev;
+    struct hid_device *hdev;
+    struct usb_device *usb_dev; // TODO: remove usages, replace with hdev
     struct mutex lock;
     unsigned char usb_interface_protocol;
     unsigned short usb_pid;
@@ -150,6 +152,7 @@ struct razer_kraken_request_report {
     unsigned char addr_l;
     unsigned char arguments[32];
 };
+static_assert(sizeof(struct razer_kraken_request_report) == 37);
 
 struct razer_kraken_response_report {
     unsigned char report_id;
