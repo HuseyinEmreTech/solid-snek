@@ -72,8 +72,18 @@ pub fn pair_nari() -> Result<()> {
     Ok(())
 }
 
-pub fn dongle_present() -> bool {
-    find_node(Path::new("/sys/class/hidraw"), &DONGLES).is_ok_and(|node| node.is_some())
+/// None: alıcı takılı değil. Hata: durum okunamadı, bilinmeyen bir kulaklık sayılır.
+pub fn headset_status() -> Option<Headset> {
+    match headset() {
+        Ok(headset) => headset,
+        Err(_) => Some(Headset {
+            name: "Razer Nari".into(),
+            battery: Some(Battery {
+                percent: None,
+                charging: false,
+            }),
+        }),
+    }
 }
 
 /// None: alıcı takılı değil.

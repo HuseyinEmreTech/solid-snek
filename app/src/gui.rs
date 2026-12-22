@@ -1,6 +1,7 @@
 //! egui penceresi. D-Bus çağrıları ayrı iş parçacığında yapılır ki pencere donmasın.
 
 mod performance;
+mod settings;
 mod widgets;
 
 use std::collections::HashMap;
@@ -15,12 +16,17 @@ use crate::daemon::{
     Battery, Client, Command, DaemonMissing, Device, Effect, EffectArgs, Rgb, Settings, Snapshot,
     Zone, ZoneState,
 };
-use crate::desk::{self, Desk, Item, Scene, Show};
+use crate::desk::{self, Desk, Item, Scene, Show, effect_command};
 use crate::keys::{KeyColors, Keyboard};
-use crate::lang::{fill, t};
+use crate::lang::{fill, set as set_lang, t};
+use crate::pairing::{self, Headset};
+use crate::preferences::Preferences;
 use crate::preview::{self, Kind, Light, Pattern, Track, WHOLE};
-use crate::{pairing, theme};
-use widgets::{chip, color_field, focus_ring, primary, rail_item, slider, switch, tab, tile};
+use crate::theme;
+use crate::tray::{self, Host};
+use widgets::{
+    chip, color_field, focus_ring, heading, primary, rail_item, slider, switch, tab, tile,
+};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const FRAME: Duration = Duration::from_millis(33);
@@ -44,14 +50,15 @@ enum Trouble {
 
 struct Update {
     state: Result<Snapshot, Trouble>,
-    /// Nari alıcısı takılı mı.
-    nari: bool,
+    /// Alıcı takılıysa kulaklık; okunamadıysa bilinmeyen durum.
+    headset: Option<Headset>,
+    host: Host,
     /// Bu güncellemeden önce çalıştırılan komutların sayısı ve varsa ilk hata.
     commands: usize,
     error: Option<String>,
 }
 
-pub fn run() -> Result<()> {
+pub fn run(preferences: Preferences) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("solid-snek")
@@ -59,10 +66,17 @@ pub fn run() -> Result<()> {
             .with_min_inner_size([900.0, 620.0]),
         ..Default::default()
     };
+    set_lang(preferences.language);
+    if (preferences.tray || preferences.background)
+        && let Err(error) = tray::start_background()
+    {
+        eprintln!("{error:#}");
+    }
+    let window = tray::claim_window();
     eframe::run_native(
         "Solid Snek",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             let (command_tx, command_rx) = channel();
             let (update_tx, update_rx) = channel();
             let ctx = cc.egui_ctx.clone();
@@ -70,9 +84,17 @@ pub fn run() -> Result<()> {
             let (stream, shows) = channel();
             let streamer = std::thread::spawn(move || desk::play(&shows));
             let motion = Client::connect().map_or(true, |client| client.animations_enabled());
-            let mut app = App::new(&cc.egui_ctx, command_tx, update_rx, stream, motion);
+            let mut app = App::new(
+                &cc.egui_ctx,
+                command_tx,
+                update_rx,
+                stream,
+                motion,
+                preferences,
+            );
             app.desk = Desk::load();
             app.streamer = Some(streamer);
+            app.window = window;
             Ok(Box::new(app))
         }),
     )
@@ -87,6 +109,9 @@ pub fn run() -> Result<()> {
 fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Context) {
     let mut done = 0;
     let mut error = None;
+    let mut headset = None;
+    let mut headset_read: Option<Instant> = None;
+    let mut read_headset = true;
     loop {
         let client = Client::connect();
         let state = match &client {
@@ -100,9 +125,17 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
                 Trouble::Other(format!("{error:#}"))
             }
         });
+        let now = Instant::now();
+        if read_headset || headset_read.is_none_or(|at| now.duration_since(at) >= REFRESH_INTERVAL)
+        {
+            headset = pairing::headset_status();
+            headset_read = Some(Instant::now());
+            read_headset = false;
+        }
         let update = Update {
             state,
-            nari: pairing::dongle_present(),
+            headset: headset.clone(),
+            host: tray::host(),
             commands: std::mem::take(&mut done),
             error: error.take(),
         };
@@ -119,10 +152,15 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
         // Arka arkaya gelen komutlar tek yenilemeyle biter.
         for command in std::iter::once(first).chain(commands.try_iter()) {
             done += 1;
-            let result = match &client {
-                Ok(client) => client.run(&command).map_err(|error| format!("{error:#}")),
-                Err(error) => Err(format!("{error:#}")),
-            };
+            if matches!(command, Command::RefreshHeadset) {
+                read_headset = true;
+            }
+            let result = match (&client, &command) {
+                (_, Command::SavePreferences(preferences)) => tray::apply(preferences),
+                (Ok(client), _) => client.run(&command),
+                (Err(error), _) => Err(anyhow!("{error:#}")),
+            }
+            .map_err(|error| format!("{error:#}"));
             if let Err(message) = result {
                 error.get_or_insert(message);
             }
@@ -134,6 +172,13 @@ enum Pairing {
     Idle,
     Running(Receiver<Result<(), String>>),
     Finished(Result<(), String>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Device,
+    Headset,
+    Settings,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -201,7 +246,8 @@ struct App {
     updates: Receiver<Update>,
     /// İlk yanıt gelene kadar `None`.
     state: Option<Result<Snapshot, Trouble>>,
-    nari: bool,
+    headset: Option<Headset>,
+    host: Host,
     /// Yanıtı beklenen komut sayısı. Beklerken gelen eski durum ekrandakini ezmez.
     waiting: usize,
     /// Gelen son durum ekrana alınmadan atıldı.
@@ -214,7 +260,9 @@ struct App {
     tab: Tab,
     brush: Rgb,
     pairing: Pairing,
-    pairing_open: bool,
+    page: Page,
+    preferences: Preferences,
+    tray_action: settings::Action,
     motion: bool,
     focused: bool,
     /// Daemon unuttuğu için tuş renkleri açılışta bir kez geri gönderilir.
@@ -225,9 +273,9 @@ struct App {
     stream: Sender<Show>,
     /// Cihazlarda şu an oynayan ortak ışık.
     playing: Option<Scene>,
-    /// Ekrandaki animasyon saatinin sıfırı.
-    epoch: Option<Instant>,
     streamer: Option<JoinHandle<()>>,
+    /// Pencere açıkken bu süreçte tutulan D-Bus bağlantısı.
+    window: Option<zbus::blocking::Connection>,
 }
 
 impl App {
@@ -237,13 +285,16 @@ impl App {
         updates: Receiver<Update>,
         stream: Sender<Show>,
         motion: bool,
+        preferences: Preferences,
     ) -> Self {
         theme::install(ctx);
+        set_lang(preferences.language);
         Self {
             commands,
             updates,
             state: None,
-            nari: false,
+            headset: None,
+            host: Host::Present,
             waiting: 0,
             missed: false,
             pending: Vec::new(),
@@ -253,7 +304,9 @@ impl App {
             tab: Tab::Light,
             brush: Rgb([0xFF, 0x2E, 0x63]),
             pairing: Pairing::Idle,
-            pairing_open: false,
+            page: Page::Device,
+            preferences,
+            tray_action: settings::Action::Idle,
             motion,
             focused: true,
             keys_restored: false,
@@ -261,15 +314,19 @@ impl App {
             grab: egui::Vec2::ZERO,
             stream,
             playing: None,
-            epoch: None,
             streamer: None,
+            window: None,
         }
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
         for update in self.updates.try_iter() {
             self.waiting = self.waiting.saturating_sub(update.commands);
-            self.nari = update.nari;
+            self.headset = update.headset;
+            self.host = update.host;
+            if self.page == Page::Headset && self.headset.is_none() {
+                self.page = Page::Device;
+            }
             if update.commands > 0 {
                 self.command_error = update.error;
             }
@@ -329,7 +386,7 @@ impl App {
     }
 
     /// Ortak ışık değiştiyse cihazlara giden kareleri başlatır, değiştirir ya da durdurur.
-    fn direct(&mut self, ctx: &egui::Context) {
+    fn direct(&mut self) {
         let snapshot = match &self.state {
             Some(Ok(snapshot)) => Some(snapshot),
             _ => None,
@@ -341,45 +398,17 @@ impl App {
             return;
         }
         let show = match &scene {
-            Some(scene) => {
-                // Pencere gizliyken egui'nin saati durur, bu yüzden sıfırı bir kez bulunur.
-                let epoch = *self.epoch.get_or_insert_with(|| {
-                    let elapsed = Duration::from_secs_f64(ctx.input(|input| input.time));
-                    let now = Instant::now();
-                    now.checked_sub(elapsed).unwrap_or(now)
-                });
-                Show::Play {
-                    scene: Box::new(scene.clone()),
-                    epoch,
-                }
-            }
-            None => Show::Rest(self.own_effects()),
+            Some(scene) => Show::Play {
+                scene: Box::new(scene.clone()),
+            },
+            None => Show::Rest(match (&self.playing, &self.state) {
+                (Some(scene), Some(Ok(snapshot))) => desk::own_effects(scene, snapshot),
+                _ => Vec::new(),
+            }),
         };
         // İş parçacığı yoksa oynatacak kimse de yoktur; ışık cihazın kendi efektinde kalır.
         self.stream.send(show).ok();
         self.playing = scene;
-    }
-
-    /// Oynayan ortak ışık durunca cihazları kendi efektlerine döndüren komutlar.
-    fn own_effects(&self) -> Vec<Command> {
-        let (Some(scene), Some(Ok(snapshot))) = (&self.playing, &self.state) else {
-            return Vec::new();
-        };
-        // Eşitleme açıksa son komut ötekine de gider: belirleyici olan klavye sonda.
-        [&scene.mouse, &scene.keyboard]
-            .into_iter()
-            .filter_map(|serial| snapshot.devices.iter().find(|d| &d.serial == serial))
-            .filter_map(|device| match &device.keys {
-                Some(keys) if keys.active => Some(Command::Keys {
-                    serial: device.serial.clone(),
-                    colors: keys.clone(),
-                }),
-                _ => {
-                    let state = device.zones.iter().find(|s| s.zone == Zone::Main)?;
-                    state.current.map(|_| effect_command(&device.serial, state))
-                }
-            })
-            .collect()
     }
 
     fn queue(&mut self, command: Command) {
@@ -393,12 +422,13 @@ impl eframe::App for App {
     /// o sırada da güncel kalmalı.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive(ctx);
-        self.direct(ctx);
+        self.direct();
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive_pairing();
+        self.receive_tray_action();
         // Sayfalar hem duruma hem uygulamaya yazdığı için durum geçici olarak dışarı alınır.
         let mut state = self.state.take();
 
@@ -417,34 +447,75 @@ impl eframe::App for App {
             )
             .show(ui, |ui| self.rail(ui, &mut state));
 
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::GROUND))
-            .show(ui, |ui| match &mut state {
-                _ if self.pairing_open => self.pairing_page(ui),
-                None => message_page(
-                    ui,
-                    t("Cihazlar okunuyor", "Reading devices"),
-                    t(
-                        "Işık servisinden yanıt bekleniyor.",
-                        "Waiting for the lighting service.",
-                    ),
-                    |_| {},
-                ),
-                Some(Err(trouble)) => self.trouble_page(ui, trouble),
-                Some(Ok(snapshot)) => self.device_page(ui, snapshot),
-            });
+        let mut queued = Vec::new();
+        match self.page {
+            Page::Settings => {
+                let devices = match &state {
+                    Some(Ok(snapshot)) => snapshot.devices.as_slice(),
+                    _ => &[],
+                };
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(theme::GROUND))
+                    .show(ui, |ui| {
+                        queued = settings::page(
+                            ui,
+                            &mut self.preferences,
+                            self.host,
+                            devices,
+                            self.headset.as_ref(),
+                            &mut self.tray_action,
+                        );
+                    });
+            }
+            Page::Headset => {
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(theme::GROUND))
+                    .show(ui, |ui| self.headset_page(ui));
+            }
+            Page::Device => {
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(theme::GROUND))
+                    .show(ui, |ui| match &mut state {
+                        None => message_page(
+                            ui,
+                            t("Cihazlar okunuyor", "Reading devices"),
+                            t(
+                                "Işık servisinden yanıt bekleniyor.",
+                                "Waiting for the lighting service.",
+                            ),
+                            |_| {},
+                        ),
+                        Some(Err(trouble)) => self.trouble_page(ui, trouble),
+                        Some(Ok(snapshot)) => self.device_page(ui, snapshot),
+                    });
+            }
+        }
+        for command in queued {
+            self.queue(command);
+        }
 
         if self.state.is_none() {
             self.state = state;
         }
         self.flush(&ctx);
-        self.direct(&ctx);
+        self.direct();
     }
 
     /// Kareler kesilince cihaz son karede donar; kapanmadan kendi efekti geri verilir.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if self.playing.is_some() {
-            self.stream.send(Show::Rest(self.own_effects())).ok();
+            let background = self.preferences.background
+                && self.window.as_ref().is_some_and(tray::background_running);
+            let show = if background {
+                Show::Stop
+            } else {
+                let commands = match (&self.playing, &self.state) {
+                    (Some(scene), Some(Ok(snapshot))) => desk::own_effects(scene, snapshot),
+                    _ => Vec::new(),
+                };
+                Show::Rest(commands)
+            };
+            self.stream.send(show).ok();
             self.playing = None;
         }
         self.stream = channel().0;
@@ -481,7 +552,7 @@ impl App {
             let shared = self.shared(snapshot);
             for (index, device) in snapshot.devices.iter().enumerate() {
                 // Ortak ışık sayfası iki cihazı birden yönetir.
-                let selected = !self.pairing_open
+                let selected = self.page == Page::Device
                     && match shared {
                         Some((keyboard, mouse)) => index == keyboard || index == mouse,
                         None => self.selected.as_ref() == Some(&device.serial),
@@ -497,21 +568,33 @@ impl App {
                 };
                 if rail_item(ui, selected, short_name(&device.name), &hint).clicked() {
                     self.selected = Some(device.serial.clone());
-                    self.pairing_open = false;
+                    self.page = Page::Device;
                 }
             }
             // Tek cihazda eşitlenecek bir şey yoktur.
             sync = (snapshot.devices.len() > 1).then_some(&mut snapshot.sync_effects);
         }
-        if self.nari {
-            let hint = t("Kulaklığı eşleştir", "Pair the headset");
-            if rail_item(ui, self.pairing_open, "Nari", hint).clicked() {
-                self.pairing_open = true;
-            }
+        if let Some((title, hint)) = self
+            .headset
+            .as_ref()
+            .map(|headset| (short_name(&headset.name).to_owned(), headset_hint(headset)))
+            && rail_item(ui, self.page == Page::Headset, &title, &hint).clicked()
+        {
+            self.page = Page::Headset;
         }
-        if let Some(sync) = sync {
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.set_width(ui.available_width());
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.set_width(ui.available_width());
+            if rail_item(
+                ui,
+                self.page == Page::Settings,
+                t("Ayarlar", "Settings"),
+                "",
+            )
+            .clicked()
+            {
+                self.page = Page::Settings;
+            }
+            if let Some(sync) = sync {
                 let hint = t(
                     "Bir cihaza verdiğin ışık ve parlaklık hepsine gider.",
                     "Light and brightness set on one device go to all of them.",
@@ -520,8 +603,8 @@ impl App {
                     let enabled = *sync;
                     self.queue(Command::SyncEffects(enabled));
                 }
-            });
-        }
+            }
+        });
     }
 
     fn trouble_page(&mut self, ui: &mut Ui, trouble: &Trouble) {
@@ -668,7 +751,7 @@ impl App {
 
     /// Klavye ile fare yerlerinde durur, ışık birinden ötekine geçer.
     fn shared_page(&mut self, ui: &mut Ui, snapshot: &mut Snapshot, keyboard: usize, mouse: usize) {
-        let time = self.motion.then(|| preview::animation_time(ui.ctx()));
+        let time = self.motion.then(preview::animation_time);
         let device = &mut snapshot.devices[keyboard];
         let main = |device: &Device| {
             let state = device.zones.iter().find(|state| state.zone == Zone::Main);
@@ -855,7 +938,7 @@ impl App {
             .filter(|zone| device.zones.iter().any(|state| state.zone == *zone))
             .or_else(|| device.zones.first().map(|state| state.zone));
         let Some(mut zone) = zone else { return };
-        let time = self.motion.then(|| preview::animation_time(ui.ctx()));
+        let time = self.motion.then(preview::animation_time);
 
         controls_panel(ui, |ui| self.controls(ui, device, zone, time, false));
 
@@ -1411,7 +1494,12 @@ impl App {
     fn receive_pairing(&mut self) {
         if let Pairing::Running(result) = &self.pairing {
             match result.try_recv() {
-                Ok(result) => self.pairing = Pairing::Finished(result),
+                Ok(result) => {
+                    if result.is_ok() {
+                        self.queue(Command::RefreshHeadset);
+                    }
+                    self.pairing = Pairing::Finished(result);
+                }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     let message = t("eşleştirme yarıda kesildi", "pairing was interrupted");
@@ -1421,17 +1509,43 @@ impl App {
         }
     }
 
-    fn pairing_page(&mut self, ui: &mut Ui) {
+    fn receive_tray_action(&mut self) {
+        if let settings::Action::Running(result) = &self.tray_action {
+            match result.try_recv() {
+                Ok(result) => {
+                    self.tray_action = settings::Action::Finished(result);
+                    self.queue(Command::Refresh);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    let message = t(
+                        "eklenti işlemi yarıda kesildi",
+                        "the extension action was interrupted",
+                    );
+                    self.tray_action = settings::Action::Finished(Err(message.into()));
+                    self.queue(Command::Refresh);
+                }
+            }
+        }
+    }
+
+    fn headset_page(&mut self, ui: &mut Ui) {
+        let Some(headset) = &self.headset else {
+            return;
+        };
+        let title = short_name(&headset.name).to_owned();
+        let status = headset_status(headset);
         let mut start = false;
         Frame::new()
             .inner_margin(Margin::symmetric(MARGIN, 24))
             .show(ui, |ui| {
                 ui.set_max_width(620.0);
-                ui.label(
-                    RichText::new(t("Nari kulaklığı eşleştir", "Pair a Nari headset"))
-                        .font(theme::display(30.0)),
-                );
-                ui.add_space(14.0);
+                ui.label(RichText::new(title).font(theme::display(30.0)));
+                ui.add_space(8.0);
+                ui.label(RichText::new(status).color(theme::MUTED));
+                ui.add_space(22.0);
+                heading(ui, t("Kulaklığı eşleştir", "Pair the headset"));
+                ui.add_space(10.0);
                 for step in [
                     t(
                         "1. USB alıcısını bilgisayara tak.",
@@ -1485,17 +1599,37 @@ impl App {
     }
 }
 
-fn effect_command(serial: &str, state: &ZoneState) -> Command {
-    Command::Effect {
-        serial: serial.to_owned(),
-        zone: state.zone,
-        effect: state.current.unwrap_or(Effect::Static),
-        args: state.args,
+fn short_name(name: &str) -> &str {
+    name.strip_prefix("Razer ").unwrap_or(name)
+}
+
+fn headset_hint(headset: &Headset) -> String {
+    match &headset.battery {
+        Some(battery) if battery.percent.is_some() => {
+            fill(t("Pil {}", "Battery {}"), &[&battery_text(*battery)])
+        }
+        Some(_) => t("okunamadı", "unknown").to_owned(),
+        None => t("Kapalı", "Off").to_owned(),
     }
 }
 
-fn short_name(name: &str) -> &str {
-    name.strip_prefix("Razer ").unwrap_or(name)
+fn headset_status(headset: &Headset) -> String {
+    match &headset.battery {
+        Some(battery) if battery.percent.is_some() => fill(
+            t("Pil yaklaşık {}", "Battery about {}"),
+            &[&battery_text(*battery)],
+        ),
+        Some(_) => t(
+            "Kulaklığın durumu okunamadı",
+            "Could not read the headset status",
+        )
+        .to_owned(),
+        None => t(
+            "Kulaklık kapalı ya da menzil dışında.",
+            "The headset is off or out of range.",
+        )
+        .to_owned(),
+    }
 }
 
 fn subtitle(device: &Device) -> String {

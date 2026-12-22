@@ -1,4 +1,4 @@
-//! Simge tercihleri: tepsi simgesi açık mı ve hangi cihazlar gizli.
+//! Ayarlar: dil, arka plan, tepsi simgesi ve tepside gizlenen cihazlar.
 
 use std::path::PathBuf;
 
@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::keys::{config_dir, show, write_file};
-use crate::lang::t;
+use crate::lang::{Language, t};
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -14,6 +14,10 @@ pub struct Preferences {
     pub tray: bool,
     /// Pili tepsi simgesinde gösterilmeyen cihazların kimlikleri.
     pub hidden: Vec<String>,
+    /// `None`: sistem dilini izle.
+    pub language: Option<Language>,
+    /// Pencere kapalıyken ortak ışığı sürdür.
+    pub background: bool,
 }
 
 impl Preferences {
@@ -55,6 +59,8 @@ mod tests {
         let preferences = Preferences {
             tray: true,
             hidden: vec!["nari".into(), "PM1".into()],
+            language: Some(Language::Russian),
+            background: true,
         };
         assert_eq!(
             Preferences::parse(&toml::to_string(&preferences).unwrap()),

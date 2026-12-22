@@ -2,6 +2,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 
 use super::*;
 use crate::daemon::{Dpi, DpiStages, PollRate, Setting};
+use crate::lang::Language;
 
 const BLUE: Rgb = Rgb([0, 0, 255]);
 
@@ -99,9 +100,16 @@ impl Bench {
         let (updates, update_rx) = channel();
         let (stream, shows) = channel();
         updates.send(update(state, 0)).unwrap();
-        let mut harness = Harness::builder()
-            .with_size(size)
-            .build_eframe(|cc| App::new(&cc.egui_ctx, command_tx, update_rx, stream, false));
+        let mut harness = Harness::builder().with_size(size).build_eframe(|cc| {
+            App::new(
+                &cc.egui_ctx,
+                command_tx,
+                update_rx,
+                stream,
+                false,
+                Preferences::default(),
+            )
+        });
         harness.run();
         Self {
             harness,
@@ -119,12 +127,34 @@ impl Bench {
     fn sent(&self) -> Vec<Command> {
         self.commands.try_iter().collect()
     }
+
+    fn click_settings(&mut self) {
+        self.click(&format!("{}, ", t("Ayarlar", "Settings")));
+    }
+
+    fn click_headset(&mut self) {
+        let label = self
+            .harness
+            .state()
+            .headset
+            .as_ref()
+            .map(|headset| format!("{}, {}", short_name(&headset.name), headset_hint(headset)))
+            .unwrap_or_default();
+        self.click(&label);
+    }
 }
 
 fn update(state: Result<Snapshot, Trouble>, commands: usize) -> Update {
     Update {
         state,
-        nari: true,
+        headset: Some(Headset {
+            name: "Razer Nari Essential".into(),
+            battery: Some(Battery {
+                percent: Some(50.0),
+                charging: false,
+            }),
+        }),
+        host: Host::Present,
         commands,
         error: None,
     }
@@ -222,7 +252,8 @@ fn choosing_an_effect_leaves_per_key_mode() {
 /// Oynatılan son sahne; ışık cihazların kendi efektine bırakıldıysa geri veren komutlar.
 fn last_show(bench: &Bench) -> Option<Result<Scene, Vec<Command>>> {
     bench.shows.try_iter().last().map(|show| match show {
-        Show::Play { scene, .. } => Ok(*scene),
+        Show::Play { scene } => Ok(*scene),
+        Show::Stop => Err(Vec::new()),
         Show::Rest(commands) => Err(commands),
     })
 }
@@ -488,10 +519,7 @@ fn no_device_explains_what_to_check() {
 #[test]
 fn pairing_error_is_shown_and_can_be_retried() {
     let mut bench = Bench::new(with(vec![cobra()]));
-    bench.click(&format!(
-        "Nari, {}",
-        t("Kulaklığı eşleştir", "Pair the headset")
-    ));
+    bench.click_headset();
     bench.harness.state_mut().pairing = Pairing::Finished(Err("alıcı yok".into()));
     bench.harness.run();
     bench.harness.get_by_label("alıcı yok");
@@ -505,6 +533,200 @@ fn battery_text_reports_unreadable_level() {
         charging: false,
     };
     assert_eq!(battery_text(battery), t("okunamadı", "unknown"));
+}
+
+#[test]
+fn settings_opens_from_the_rail_without_a_daemon() {
+    let mut bench = Bench::new(Err(Trouble::NoDaemon));
+    bench.click_settings();
+    bench.harness.get_by_label(t("Dil", "Language"));
+    let version = fill(t("Sürüm {}", "Version {}"), &[env!("CARGO_PKG_VERSION")]);
+    bench.harness.get_by_label(&version);
+    assert!(
+        bench
+            .harness
+            .query_by_label(t(
+                "Işık servisi çalışmıyor",
+                "The lighting service is not running"
+            ))
+            .is_none()
+    );
+}
+
+#[test]
+fn choosing_a_language_saves_it_and_relabels_the_window() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click_settings();
+    bench.click("Español");
+    match bench.sent().as_slice() {
+        [Command::SavePreferences(preferences)] => {
+            assert_eq!(preferences.language, Some(Language::Spanish));
+            assert!(!preferences.background);
+        }
+        other => panic!("{other:?}"),
+    }
+    bench.harness.get_by_label("Idioma");
+    set_lang(None);
+}
+
+#[test]
+fn settings_controls_save_preferences() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click_settings();
+    let saved = |bench: &Bench| match bench.sent().as_slice() {
+        [Command::SavePreferences(preferences)] => preferences.clone(),
+        other => panic!("{other:?}"),
+    };
+    let background = t("Arka planda açık tut", "Keep running in the background");
+    bench.click(background);
+    let preferences = saved(&bench);
+    assert!(preferences.background && !preferences.tray);
+    bench.click(background);
+    assert!(!saved(&bench).background);
+
+    let tray = t("Tepside pil", "Battery in the tray");
+    bench.click(tray);
+    assert!(saved(&bench).tray);
+    bench
+        .harness
+        .get_by_label(t("Gösterilecek cihazlar", "Devices to show"));
+    bench.click("Cobra Pro (Wireless)");
+    assert_eq!(saved(&bench).hidden, ["PM1"]);
+    bench.click("Cobra Pro (Wireless)");
+    assert!(saved(&bench).hidden.is_empty());
+    bench.click("Nari Essential");
+    assert_eq!(saved(&bench).hidden, [crate::pairing::HEADSET_ID]);
+    bench.click("Nari Essential");
+    assert!(saved(&bench).hidden.is_empty());
+}
+
+fn host_bench(host: Host) -> Bench {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    let mut update = update(with(vec![cobra()]), 0);
+    update.host = host;
+    bench.updates.send(update).unwrap();
+    bench.harness.run();
+    bench.click_settings();
+    bench
+}
+
+#[test]
+fn tray_host_messages_explain_and_offer_the_right_action() {
+    let bench = host_bench(Host::ExtensionMissing);
+    bench.harness.get_by_label(t(
+        "GNOME tepsi simgelerini kendisi göstermez, bunun için bir eklenti gerekir.",
+        "GNOME does not show tray icons by itself, it needs an extension.",
+    ));
+    bench
+        .harness
+        .get_by_label(t("Eklentiyi kur", "Install extension"));
+
+    let bench = host_bench(Host::ExtensionOff);
+    bench.harness.get_by_label(t(
+        "Tepsi eklentisi kurulu ama kapalı.",
+        "The tray extension is installed but turned off.",
+    ));
+    bench
+        .harness
+        .get_by_label(t("Eklentiyi aç", "Turn on extension"));
+
+    let bench = host_bench(Host::Missing);
+    bench.harness.get_by_label(t(
+        "Bu masaüstünde tepsi alanı bulunamadı.",
+        "No tray area was found on this desktop.",
+    ));
+    assert!(
+        bench
+            .harness
+            .query_by_label(t("Eklentiyi kur", "Install extension"))
+            .is_none()
+    );
+    assert!(
+        bench
+            .harness
+            .query_by_label(t("Eklentiyi aç", "Turn on extension"))
+            .is_none()
+    );
+}
+
+#[test]
+fn headset_hints_report_battery_charging_off_and_unknown() {
+    let headset = |battery| Headset {
+        name: "Razer Nari Essential".into(),
+        battery,
+    };
+    let half = Battery {
+        percent: Some(50.0),
+        charging: false,
+    };
+    let charging = Battery {
+        percent: Some(50.0),
+        charging: true,
+    };
+    let unknown = Battery {
+        percent: None,
+        charging: false,
+    };
+    let battery = |battery| fill(t("Pil {}", "Battery {}"), &[&battery_text(battery)]);
+    assert_eq!(headset_hint(&headset(Some(half))), battery(half));
+    assert_eq!(headset_hint(&headset(Some(charging))), battery(charging));
+    assert_eq!(headset_hint(&headset(None)), t("Kapalı", "Off"));
+    assert_eq!(
+        headset_hint(&headset(Some(unknown))),
+        t("okunamadı", "unknown")
+    );
+    assert_eq!(
+        headset_status(&headset(Some(half))),
+        fill(
+            t("Pil yaklaşık {}", "Battery about {}"),
+            &[&battery_text(half)]
+        )
+    );
+    assert_eq!(
+        headset_status(&headset(None)),
+        t(
+            "Kulaklık kapalı ya da menzil dışında.",
+            "The headset is off or out of range."
+        )
+    );
+    assert_eq!(
+        headset_status(&headset(Some(unknown))),
+        t(
+            "Kulaklığın durumu okunamadı",
+            "Could not read the headset status"
+        )
+    );
+}
+
+#[test]
+fn background_is_off_by_default() {
+    assert!(!Preferences::default().background);
+    let bench = Bench::new(with(vec![cobra()]));
+    assert!(!bench.harness.state().preferences.background);
+    assert!(!bench.harness.state().preferences.tray);
+}
+
+#[test]
+fn background_plays_only_when_enabled_unattended_and_moving() {
+    let mut keyboard = blackwidow();
+    keyboard.zones[0].current = Some(Effect::Wave);
+    let moving_snapshot = Snapshot {
+        devices: vec![keyboard, cobra()],
+        sync_effects: true,
+    };
+    let moving = Scene::new(&moving_snapshot, Desk::default());
+    assert!(moving.is_some());
+    assert!(tray::should_play(true, false, moving.as_ref()));
+    assert!(!tray::should_play(false, false, moving.as_ref()));
+    assert!(!tray::should_play(true, true, moving.as_ref()));
+    assert!(!tray::should_play(true, false, None));
+
+    let still_snapshot = Snapshot {
+        devices: vec![blackwidow(), cobra()],
+        sync_effects: true,
+    };
+    let still = Scene::new(&still_snapshot, Desk::default());
+    assert!(!tray::should_play(true, false, still.as_ref()));
 }
 
 /// Görünümü elle kontrol etmek için: `cargo test screenshots -- --ignored`
@@ -553,11 +775,10 @@ fn screenshots() {
     shot(&mut bench, "mouse-light");
     bench.click(t("Performans", "Performance"));
     shot(&mut bench, "mouse-performance");
-    bench.click(&format!(
-        "Nari, {}",
-        t("Kulaklığı eşleştir", "Pair the headset")
-    ));
-    shot(&mut bench, "pairing");
+    bench.click_headset();
+    shot(&mut bench, "headset");
+    bench.click_settings();
+    shot(&mut bench, "settings");
 
     let mut dark = cobra();
     dark.zones[0].brightness = Some(0.0);
@@ -566,6 +787,10 @@ fn screenshots() {
 
     let mut bench = Bench::sized(with(vec![wave(), cobra()]), [900.0, 620.0]);
     shot(&mut bench, "desk-small-window");
+    bench.click_headset();
+    shot(&mut bench, "headset-small-window");
+    bench.click_settings();
+    shot(&mut bench, "settings-small-window");
     let mut bench = Bench::sized(with(vec![wave(), cobra()]), [1720.0, 1000.0]);
     shot(&mut bench, "desk-large-window");
     let mut bench = Bench::new(Err(Trouble::NoDaemon));

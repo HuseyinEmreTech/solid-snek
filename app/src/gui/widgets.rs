@@ -176,13 +176,24 @@ pub fn color_field(ui: &mut Ui, label: &str, color: &mut [u8; 3]) -> bool {
 
 pub fn switch(ui: &mut Ui, on: &mut bool, label: &str, hint: &str) -> Response {
     let text_width = ui.available_width() - 24.0;
+    // Uzun etiket anahtarın altına girmesin diye yazı, anahtarın payı kadar daralır.
+    let label_galley = ui.painter().layout(
+        label.to_owned(),
+        theme::bold(15.0),
+        theme::INK,
+        (text_width - 46.0).max(0.0),
+    );
     let hint = ui.painter().layout(
         hint.to_owned(),
         FontId::new(13.5, theme::body()),
         theme::MUTED,
         text_width,
     );
-    let size = vec2(ui.available_width(), 24.0 + 24.0 + hint.size().y);
+    let gap = 8.0;
+    let size = vec2(
+        ui.available_width(),
+        24.0 + label_galley.size().y + gap + hint.size().y,
+    );
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -193,13 +204,9 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str, hint: &str) -> Response {
         ui.painter().rect_filled(rect, 8.0, theme::RAIL_HOVER);
     }
     let inner = rect.shrink(12.0);
-    ui.painter().text(
-        inner.left_top(),
-        Align2::LEFT_TOP,
-        label,
-        theme::bold(15.0),
-        theme::INK,
-    );
+    let label_height = label_galley.size().y;
+    ui.painter()
+        .galley(inner.left_top(), label_galley, theme::INK);
     let track = Rect::from_min_size(
         pos2(inner.right() - 38.0, inner.top() - 1.0),
         vec2(38.0, 20.0),
@@ -212,8 +219,11 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str, hint: &str) -> Response {
     ui.painter().rect_filled(track, 10.0, fill);
     ui.painter()
         .circle_filled(pos2(x, track.center().y), 6.5, knob);
-    ui.painter()
-        .galley(inner.left_top() + vec2(0.0, 26.0), hint, theme::MUTED);
+    ui.painter().galley(
+        inner.left_top() + vec2(0.0, label_height + gap),
+        hint,
+        theme::MUTED,
+    );
     focus_ring(ui, &response, rect, 8);
     response
 }

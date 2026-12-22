@@ -6,8 +6,8 @@
 use std::f32::consts::TAU;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind,
-    Vec2, pos2, vec2,
+    Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2,
+    pos2, vec2,
 };
 
 use crate::daemon::{Device, Effect, EffectArgs, Rgb, Zone, ZoneState};
@@ -688,8 +688,8 @@ pub enum Kind {
     Other,
 }
 
-pub fn animation_time(ctx: &egui::Context) -> f32 {
-    crate::desk::clock(ctx.input(|input| input.time))
+pub fn animation_time() -> f32 {
+    crate::desk::clock_now()
 }
 
 #[cfg(test)]

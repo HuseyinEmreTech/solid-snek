@@ -363,8 +363,8 @@ pub enum Command {
         colors: KeyColors,
     },
     SaveDesk(Desk),
-    #[expect(dead_code, reason = "pencere kodu daha sonra bu komutu gönderiyor")]
     SavePreferences(Preferences),
+    RefreshHeadset,
     StartDaemon,
 }
 
@@ -745,6 +745,7 @@ impl Client {
             Command::Keys { serial, colors } => self.set_keys(serial, colors),
             Command::SaveDesk(desk) => desk.save(),
             Command::SavePreferences(preferences) => crate::tray::apply(preferences),
+            Command::RefreshHeadset => Ok(()),
             Command::StartDaemon => start_daemon(),
         }
     }

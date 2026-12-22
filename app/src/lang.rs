@@ -46,10 +46,6 @@ impl Language {
     ];
 
     /// Dilin kendi dilindeki adı.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "ayarlar sayfası dil listesini bununla gösterecek")
-    )]
     pub fn name(self) -> &'static str {
         match self {
             Self::English => "English",
@@ -201,10 +197,6 @@ fn catalog(language: Language) -> Option<&'static HashMap<String, String>> {
 }
 
 /// `None`: sistem dilini izle.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "ayarlar sayfası seçilen dili bununla uygulayacak")
-)]
 pub fn set(language: Option<Language>) {
     current::set(language);
 }
@@ -531,6 +523,7 @@ mod tests {
         for source in [
             gui,
             include_str!("gui/performance.rs"),
+            include_str!("gui/settings.rs"),
             include_str!("gui/widgets.rs"),
             &daemon[label_start..label_end],
             include_str!("pairing.rs"),
@@ -542,41 +535,9 @@ mod tests {
         pairs.extend(scan_tuple_pairs(families));
         pairs.extend(scan_tuple_pairs(speeds));
         let extras = [
-            ("Settings", "Ayarlar"),
-            ("Language", "Dil"),
-            ("System language", "Sistem dili"),
-            ("Battery in the tray", "Tepside pil"),
-            (
-                "The battery icon stays visible when this window is closed.",
-                "Pencere kapalıyken de pil simgesi görünür.",
-            ),
-            ("Devices to show", "Gösterilecek cihazlar"),
-            ("No device with a battery found.", "Pilli cihaz bulunamadı."),
-            (
-                "This desktop has no tray area. On GNOME, install the “AppIndicator and KStatusNotifierItem Support” extension, then log out and back in.",
-                "Masaüstünde tepsi alanı yok. GNOME'da “AppIndicator and KStatusNotifierItem Support” eklentisini kur, sonra oturumu kapatıp aç.",
-            ),
-            ("About", "Hakkında"),
-            ("Version {}", "Sürüm {}"),
-            (
-                "Solid Snek is independent software and is not affiliated with Razer.",
-                "Solid Snek bağımsız bir yazılımdır, Razer ile bağlantısı yoktur.",
-            ),
-            ("Headset", "Kulaklık"),
-            (
-                "The headset is off or out of range.",
-                "Kulaklık kapalı ya da menzil dışında.",
-            ),
-            ("Battery about {}", "Pil yaklaşık {}"),
-            (
-                "Could not read the headset status",
-                "Kulaklığın durumu okunamadı",
-            ),
             ("Open window", "Pencereyi aç"),
             ("Turn off this icon", "Simgeyi kapat"),
             ("No battery information", "Pil bilgisi yok"),
-            ("Off", "Kapalı"),
-            ("{} (charging)", "{} (şarj oluyor)"),
         ];
         for (english, _) in extras {
             pairs.push((String::new(), english.to_owned()));

@@ -1,17 +1,21 @@
 //! Sistem tepsisinde cihazların pil durumunu gösteren arka plan süreci.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::thread::sleep;
+use std::sync::mpsc::{Sender, channel};
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use ksni::blocking::TrayMethods;
 use zbus::blocking::Connection;
 use zbus::fdo::RequestNameFlags;
+use zbus::zvariant::OwnedValue;
 
-use crate::daemon::{Battery, Client};
+use crate::daemon::{Battery, Client, Snapshot};
+use crate::desk::{self, Desk, Scene, Show};
 use crate::keys::show;
 use crate::lang::t;
 use crate::pairing::{self, HEADSET_ID, Headset};
@@ -22,7 +26,18 @@ const WINDOW_BUS: &str = "io.github.HuseyinEmreTech.SolidSnek";
 const WATCHER_BUS: &str = "org.kde.StatusNotifierWatcher";
 const TITLE: &str = "Solid Snek";
 const TICK: Duration = Duration::from_secs(2);
+const FAST_TICK: Duration = Duration::from_millis(500);
 const READ_INTERVAL: Duration = Duration::from_secs(60);
+const LIGHT_INTERVAL: Duration = Duration::from_secs(30);
+const EXTENSION_UUID: &str = "appindicatorsupport@rgcjonas.gmail.com";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host {
+    Present,
+    ExtensionMissing,
+    ExtensionOff,
+    Missing,
+}
 
 #[derive(Debug, Clone, Default)]
 struct Readings {
@@ -114,8 +129,87 @@ fn read() -> Readings {
     let devices = Client::connect()
         .and_then(|client| client.batteries())
         .unwrap_or_default();
-    let headset = pairing::headset().ok().flatten();
+    let headset = pairing::headset_status();
     Readings { devices, headset }
+}
+
+enum ExtensionInfo {
+    Missing,
+    State(f64),
+}
+
+pub fn host() -> Host {
+    let Ok(connection) = Connection::session() else {
+        return Host::Missing;
+    };
+    if has_owner(&connection, WATCHER_BUS) {
+        return Host::Present;
+    }
+    let gnome = std::env::var("XDG_CURRENT_DESKTOP")
+        .is_ok_and(|desktop| desktop.to_ascii_lowercase().contains("gnome"))
+        || has_owner(&connection, "org.gnome.Shell");
+    if !gnome {
+        return Host::Missing;
+    }
+    match extension_info(&connection) {
+        ExtensionInfo::Missing => Host::ExtensionMissing,
+        ExtensionInfo::State(1.0) => Host::Present,
+        ExtensionInfo::State(_) => Host::ExtensionOff,
+    }
+}
+
+fn extension_info(connection: &Connection) -> ExtensionInfo {
+    let Ok(reply) = connection.call_method(
+        Some("org.gnome.Shell"),
+        "/org/gnome/Shell",
+        Some("org.gnome.Shell.Extensions"),
+        "GetExtensionInfo",
+        &(EXTENSION_UUID,),
+    ) else {
+        return ExtensionInfo::Missing;
+    };
+    let Ok(info) = reply.body().deserialize::<HashMap<String, OwnedValue>>() else {
+        return ExtensionInfo::Missing;
+    };
+    if info.is_empty() {
+        return ExtensionInfo::Missing;
+    }
+    info.get("state")
+        .and_then(|state| f64::try_from(state).ok())
+        .map_or(ExtensionInfo::State(0.0), ExtensionInfo::State)
+}
+
+fn gnome_call<B, R>(method: &str, body: &B) -> Result<R>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+    R: serde::de::DeserializeOwned + zbus::zvariant::Type,
+{
+    let connection = Connection::session()?;
+    let reply = connection.call_method(
+        Some("org.gnome.Shell"),
+        "/org/gnome/Shell",
+        Some("org.gnome.Shell.Extensions"),
+        method,
+        body,
+    )?;
+    Ok(reply.body().deserialize()?)
+}
+
+pub fn install_extension() -> Result<()> {
+    let answer: String = gnome_call("InstallRemoteExtension", &(EXTENSION_UUID,))?;
+    match answer.as_str() {
+        "successful" | "cancelled" => Ok(()),
+        other => bail!("{other}"),
+    }
+}
+
+pub fn enable_extension() -> Result<()> {
+    let enabled: bool = gnome_call("EnableExtension", &(EXTENSION_UUID,))?;
+    if enabled {
+        Ok(())
+    } else {
+        bail!("extension stayed off")
+    }
 }
 
 struct StatusTray {
@@ -223,48 +317,161 @@ pub fn run() -> Result<()> {
     let mut next_read = Instant::now();
     let mut handle: Option<ksni::blocking::Handle<StatusTray>> = None;
     let mut shown: Option<View> = None;
+    let mut player: Option<Player> = None;
+    let mut playing: Option<Scene> = None;
+    let mut snapshot: Option<Snapshot> = None;
+    let mut next_light = Instant::now();
     loop {
         let preferences = Preferences::load();
-        if !preferences.tray {
+        crate::lang::set(preferences.language);
+        if !preferences.tray && !preferences.background {
             if let Some(handle) = handle.take() {
                 handle.shutdown().wait();
+            }
+            if let Some(scene) = playing.take() {
+                let commands = snapshot
+                    .as_ref()
+                    .map_or_else(Vec::new, |snapshot| desk::own_effects(&scene, snapshot));
+                if let Some(player) = player.as_mut() {
+                    player.send(Show::Rest(commands));
+                }
             }
             return Ok(());
         }
         let now = Instant::now();
-        if now >= next_read {
-            readings = read();
-            next_read = now + READ_INTERVAL;
-        }
-        let view = View::new(
-            &readings,
-            &preferences.hidden,
-            has_owner(&connection, WINDOW_BUS),
-        );
-        if shown.as_ref() != Some(&view) {
-            if let Some(handle) = &handle {
-                handle.update(|tray| tray.view = view.clone());
-            } else {
-                let tray = StatusTray {
-                    view: view.clone(),
-                    connection: connection.clone(),
-                };
-                let spawned = tray.assume_sni_available(true).spawn().context(t(
-                    "tepsi simgesi başlatılamadı",
-                    "could not start the tray icon",
-                ))?;
-                handle = Some(spawned);
+        let window_open = has_owner(&connection, WINDOW_BUS);
+        if preferences.tray {
+            if now >= next_read {
+                readings = read();
+                next_read = now + READ_INTERVAL;
             }
-            shown = Some(view);
+            let view = View::new(&readings, &preferences.hidden, window_open);
+            if shown.as_ref() != Some(&view) {
+                if let Some(handle) = &handle {
+                    handle.update(|tray| tray.view = view.clone());
+                } else {
+                    let tray = StatusTray {
+                        view: view.clone(),
+                        connection: connection.clone(),
+                    };
+                    let spawned = tray.assume_sni_available(true).spawn().context(t(
+                        "tepsi simgesi başlatılamadı",
+                        "could not start the tray icon",
+                    ))?;
+                    handle = Some(spawned);
+                }
+                shown = Some(view);
+            }
+        } else if let Some(handle) = handle.take() {
+            handle.shutdown().wait();
+            shown = None;
         }
-        sleep(TICK);
+        if window_open {
+            if playing.take().is_some()
+                && let Some(player) = player.as_mut()
+            {
+                player.send(Show::Stop);
+            }
+            next_light = now;
+        } else if !preferences.background {
+            if let Some(scene) = playing.take() {
+                let commands = snapshot
+                    .as_ref()
+                    .map_or_else(Vec::new, |snapshot| desk::own_effects(&scene, snapshot));
+                if let Some(player) = player.as_mut() {
+                    player.send(Show::Rest(commands));
+                }
+            }
+        } else if playing.is_some() {
+            if now >= next_light {
+                next_light = now + LIGHT_INTERVAL;
+                match Client::connect().and_then(|client| client.snapshot()) {
+                    Ok(new_snapshot) => {
+                        let scene = Scene::new(&new_snapshot, Desk::load());
+                        if scene != playing {
+                            if should_play(preferences.background, window_open, scene.as_ref()) {
+                                if let Some(scene) = scene {
+                                    player.get_or_insert_with(Player::start).send(Show::Play {
+                                        scene: Box::new(scene.clone()),
+                                    });
+                                    playing = Some(scene);
+                                }
+                            } else {
+                                let commands = playing.as_ref().map_or_else(Vec::new, |old| {
+                                    desk::own_effects(old, &new_snapshot)
+                                });
+                                if let Some(player) = player.as_mut() {
+                                    player.send(Show::Rest(commands));
+                                }
+                                playing = None;
+                            }
+                        }
+                        snapshot = Some(new_snapshot);
+                    }
+                    Err(_) => {
+                        let commands = playing.as_ref().map_or_else(Vec::new, |old| {
+                            snapshot
+                                .as_ref()
+                                .map_or_else(Vec::new, |snapshot| desk::own_effects(old, snapshot))
+                        });
+                        if let Some(player) = player.as_mut() {
+                            player.send(Show::Rest(commands));
+                        }
+                        playing = None;
+                    }
+                }
+            }
+        } else if now >= next_light {
+            next_light = now + LIGHT_INTERVAL;
+            if let Ok(new_snapshot) = Client::connect().and_then(|client| client.snapshot()) {
+                let scene = Scene::new(&new_snapshot, Desk::load());
+                if should_play(preferences.background, window_open, scene.as_ref())
+                    && let Some(scene) = scene
+                {
+                    player.get_or_insert_with(Player::start).send(Show::Play {
+                        scene: Box::new(scene.clone()),
+                    });
+                    playing = Some(scene);
+                }
+                snapshot = Some(new_snapshot);
+            }
+        }
+        sleep(if preferences.background {
+            FAST_TICK
+        } else {
+            TICK
+        });
+    }
+}
+
+/// Arka planda oynatılacak bir sahne var mı.
+pub fn should_play(background: bool, window_open: bool, scene: Option<&Scene>) -> bool {
+    background && !window_open && scene.is_some_and(Scene::needs_frames)
+}
+
+struct Player {
+    shows: Sender<Show>,
+}
+
+impl Player {
+    fn start() -> Self {
+        let (shows, receiver) = channel();
+        thread::spawn(move || desk::play(&receiver));
+        Self { shows }
+    }
+
+    fn send(&mut self, show: Show) {
+        if let Err(error) = self.shows.send(show) {
+            *self = Self::start();
+            self.shows.send(error.0).ok();
+        }
     }
 }
 
 pub fn apply(preferences: &Preferences) -> Result<()> {
     preferences.save()?;
     let path = autostart_path()?;
-    if preferences.tray {
+    if preferences.tray || preferences.background {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).with_context(|| show(dir))?;
         }
@@ -273,12 +480,7 @@ pub fn apply(preferences: &Preferences) -> Result<()> {
             "could not find the application path",
         ))?;
         fs::write(&path, desktop_entry(&exe.to_string_lossy())).with_context(|| show(&path))?;
-        let mut command = Command::new(&exe);
-        command.arg("tray");
-        spawn_detached(command).context(t(
-            "tepsi simgesi başlatılamadı",
-            "could not start the tray icon",
-        ))?;
+        start_background()?;
     } else {
         match fs::remove_file(&path) {
             Ok(()) => {}
@@ -289,20 +491,29 @@ pub fn apply(preferences: &Preferences) -> Result<()> {
     Ok(())
 }
 
+pub fn start_background() -> Result<()> {
+    let exe = std::env::current_exe().context(t(
+        "uygulama yolu bulunamadı",
+        "could not find the application path",
+    ))?;
+    let mut command = Command::new(exe);
+    command.arg("background");
+    spawn_detached(command).context(t(
+        "tepsi simgesi başlatılamadı",
+        "could not start the tray icon",
+    ))
+}
+
 /// Pencerenin açık olduğunu bildiren D-Bus adını alır; pencere bu bağlantıyı yaşatır.
-#[expect(dead_code, reason = "pencere kodu daha sonra ekleniyor")]
 pub fn claim_window() -> Option<Connection> {
     let connection = Connection::session().ok()?;
     claim(&connection, WINDOW_BUS).ok()?;
     Some(connection)
 }
 
-#[expect(dead_code, reason = "pencere kodu daha sonra ekleniyor")]
-pub fn host_present() -> bool {
-    let Ok(connection) = Connection::session() else {
-        return false;
-    };
-    has_owner(&connection, WATCHER_BUS)
+/// Arka plan sürecinin çalışıp çalışmadığı.
+pub fn background_running(connection: &Connection) -> bool {
+    has_owner(connection, TRAY_BUS)
 }
 
 /// Adı ya hemen alır ya da `NameTaken` döner. `request_name` belgesinin aksine sıraya giriyor.
@@ -332,12 +543,12 @@ fn autostart_path() -> Result<PathBuf> {
         .filter(|dir| dir.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .context(t("HOME tanımlı değil", "HOME is not set"))?;
-    Ok(base.join("autostart/solid-snek-tray.desktop"))
+    Ok(base.join("autostart/solid-snek-background.desktop"))
 }
 
 fn desktop_entry(exe: &str) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName={TITLE}\nExec={} tray\nIcon=solid-snek\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
+        "[Desktop Entry]\nType=Application\nName={TITLE}\nExec={} background\nIcon=solid-snek\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
         quote_exec_arg(exe)
     )
 }
@@ -515,7 +726,7 @@ mod tests {
             r#""a\\"b\\`c\\$d\\\\e%%f""#
         );
         let entry = desktop_entry("/opt/Solid Snek");
-        assert!(entry.contains("Exec=\"/opt/Solid Snek\" tray\n"));
+        assert!(entry.contains("Exec=\"/opt/Solid Snek\" background\n"));
         assert!(entry.contains("NoDisplay=true\n"));
     }
 }

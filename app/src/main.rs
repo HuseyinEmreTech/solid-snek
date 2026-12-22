@@ -18,7 +18,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use daemon::{
     Client, Command, Device, DpiStages, Effect, EffectArgs, Rgb, Setting, Zone, find_device,
 };
-use lang::t;
+use lang::{set as set_lang, t};
+use preferences::Preferences;
 use remap::RemapArgs;
 
 /// Razer cihazlarını yönetir. Komut verilmezse pencere açılır.
@@ -37,8 +38,8 @@ enum Action {
     PairNari,
     /// Tuşları yeniden eşler ve makroları çalıştırır (durdurmak için Ctrl+C)
     Remap(RemapArgs),
-    /// Pil durumlarını sistem tepsisinde simge olarak gösterir
-    Tray,
+    /// Pil simgesini gösterir ve pencere kapalıyken ortak ışığı sürdürür
+    Background,
 }
 
 #[derive(Subcommand)]
@@ -105,7 +106,10 @@ enum Switch {
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().action {
+    let action = Cli::parse().action;
+    let preferences = Preferences::load();
+    set_lang(preferences.language);
+    match action {
         Some(Action::PairNari) => {
             println!(
                 "{}",
@@ -120,8 +124,8 @@ fn main() -> Result<()> {
         }
         Some(Action::Daemon(action)) => run(action),
         Some(Action::Remap(args)) => remap::run(args),
-        Some(Action::Tray) => tray::run(),
-        None => gui::run(),
+        Some(Action::Background) => tray::run(),
+        None => gui::run(preferences),
     }
 }
 

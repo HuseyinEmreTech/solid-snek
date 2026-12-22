@@ -4,13 +4,13 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::daemon::{Client, Command, Device, Effect, EffectArgs, Snapshot, Zone};
+use crate::daemon::{Client, Command, Device, Effect, EffectArgs, Snapshot, Zone, ZoneState};
 use crate::keys::{FIRST_UNDERGLOW_ROW, Keyboard, config_dir, show, write_file};
 use crate::lang::t;
 use crate::preview::{ASPECT, Light, MOUSE_ASPECT, Pattern, Track};
@@ -340,15 +340,53 @@ fn payload(rows: &[Vec<[u8; 3]>]) -> Vec<u8> {
 }
 
 pub enum Show {
-    /// Oynat; `epoch` ekrandaki saatin sıfırıdır, böylece ekranla cihaz aynı anı gösterir.
-    Play { scene: Box<Scene>, epoch: Instant },
+    /// Oynat; saat mutlak olduğu için iki süreç aynı anda aynı kareyi gösterir.
+    Play { scene: Box<Scene> },
+    /// Kareleri kes; cihazlara dokunma.
+    Stop,
     /// Dur ve cihazların kendi efektlerini geri ver.
     Rest(Vec<Command>),
 }
 
-/// Ekran saatiyle aynı: `f32` uzun sürede de akıcı kalsın diye saatte bir başa döner.
+/// Saat mutlak: Unix zamanının saatte bir başa dönen saniyesi.
+pub fn clock_now() -> f32 {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |elapsed| elapsed.as_secs_f64());
+    clock(seconds)
+}
+
+/// `f32` uzun sürede de akıcı kalsın diye saatte bir başa döner.
 pub fn clock(seconds: f64) -> f32 {
     (seconds % 3600.0) as f32
+}
+
+/// Oynayan ortak ışık durunca cihazları kendi efektlerine döndüren komutlar.
+pub fn own_effects(scene: &Scene, snapshot: &Snapshot) -> Vec<Command> {
+    // Eşitleme açıksa son komut ötekine de gider: belirleyici olan klavye sonda.
+    [&scene.mouse, &scene.keyboard]
+        .into_iter()
+        .filter_map(|serial| snapshot.devices.iter().find(|d| &d.serial == serial))
+        .filter_map(|device| match &device.keys {
+            Some(keys) if keys.active => Some(Command::Keys {
+                serial: device.serial.clone(),
+                colors: keys.clone(),
+            }),
+            _ => {
+                let state = device.zones.iter().find(|s| s.zone == Zone::Main)?;
+                state.current.map(|_| effect_command(&device.serial, state))
+            }
+        })
+        .collect()
+}
+
+pub fn effect_command(serial: &str, state: &ZoneState) -> Command {
+    Command::Effect {
+        serial: serial.to_owned(),
+        zone: state.zone,
+        effect: state.current.unwrap_or(Effect::Static),
+        args: state.args,
+    }
 }
 
 struct Lane {
@@ -388,7 +426,7 @@ pub fn play(shows: &Receiver<Show>) {
     let Ok(client) = Client::connect() else {
         return;
     };
-    let mut playing: Option<(Frames, Instant)> = None;
+    let mut playing: Option<Frames> = None;
     let mut lanes = [Lane::new(true), Lane::new(false)];
     loop {
         let next = if playing.is_some() {
@@ -405,10 +443,11 @@ pub fn play(shows: &Receiver<Show>) {
         };
         for show in next.into_iter().chain(shows.try_iter()) {
             match show {
-                Show::Play { scene, epoch } => {
-                    playing = Some((Frames::new(*scene), epoch));
+                Show::Play { scene } => {
+                    playing = Some(Frames::new(*scene));
                     lanes = [Lane::new(true), Lane::new(false)];
                 }
+                Show::Stop => playing = None,
                 Show::Rest(commands) => {
                     playing = None;
                     for command in commands {
@@ -419,9 +458,9 @@ pub fn play(shows: &Receiver<Show>) {
                 }
             }
         }
-        if let Some((frames, epoch)) = &playing {
+        if let Some(frames) = &playing {
             let start = Instant::now();
-            let rows = frames.at(clock(epoch.elapsed().as_secs_f64()));
+            let rows = frames.at(clock_now());
             let serials = [&frames.scene.keyboard, &frames.scene.mouse];
             for ((lane, serial), rows) in lanes.iter_mut().zip(serials).zip(&rows) {
                 lane.send(&client, serial, rows);
