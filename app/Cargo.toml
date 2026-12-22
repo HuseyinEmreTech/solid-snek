@@ -6,7 +6,14 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
-eframe = "0.38.1"
+eframe = { version = "0.38.1", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
 evdev = "0.13.2"
 libc = "0.2.192"
 serde = { version = "1.0.230", features = ["derive"] }

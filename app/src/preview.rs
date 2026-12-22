@@ -6,8 +6,8 @@
 use std::f32::consts::TAU;
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke,
-    StrokeKind, Vec2, pos2, vec2,
+    self, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind,
+    Vec2, pos2, vec2,
 };
 
 use crate::daemon::{Device, Effect, EffectArgs, Rgb, Zone, ZoneState};
@@ -383,13 +383,14 @@ pub fn keyboard(
                 unit * 0.36
             };
             let legend = blend(theme::KEY_LEGEND, color);
-            painter.text(
-                cap.center(),
-                Align2::CENTER_CENTER,
-                key.label,
+            // Renk dizgiye katılırsa her karede bütün yazılar baştan dizilir.
+            let galley = painter.layout_no_wrap(
+                key.label.to_owned(),
                 FontId::new(size, theme::body()),
-                legend,
+                Color32::PLACEHOLDER,
             );
+            let corner = cap.center() - galley.size() / 2.0;
+            painter.galley_with_override_text_color(corner, galley, legend);
             rect
         })
         .collect();
