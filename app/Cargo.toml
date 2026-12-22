@@ -1,0 +1,15 @@
+[package]
+name = "rustyrazer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+eframe = "0.38.1"
+serde = "1.0.230"
+zbus = "5"
+zbus_xml = "5"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }

@@ -1,0 +1,598 @@
+//! OpenRazer daemon'ı ile oturum D-Bus'ı üzerinden konuşur.
+
+use std::collections::HashSet;
+use std::str::FromStr;
+
+use anyhow::{Context, Result, bail, ensure};
+use zbus::blocking::Connection;
+use zbus::zvariant::DynamicType;
+
+const BUS: &str = "org.linrazer";
+const ROOT_PATH: &str = "/org/razer";
+const MIN_DPI: u16 = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb(pub [u8; 3]);
+
+impl FromStr for Rgb {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let hex = text.strip_prefix('#').unwrap_or(text);
+        ensure!(
+            hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+            "renk 44D62C biçiminde olmalı: {text}"
+        );
+        let value = u32::from_str_radix(hex, 16)?;
+        let [_, r, g, b] = value.to_be_bytes();
+        Ok(Self([r, g, b]))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, clap::ValueEnum)]
+pub enum Zone {
+    Main,
+    Logo,
+    Scroll,
+    Backlight,
+    Left,
+    Right,
+}
+
+impl Zone {
+    pub const ALL: [Self; 6] = [
+        Self::Main,
+        Self::Logo,
+        Self::Scroll,
+        Self::Backlight,
+        Self::Left,
+        Self::Right,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Main => "Tüm cihaz",
+            Self::Logo => "Logo",
+            Self::Scroll => "Tekerlek",
+            Self::Backlight => "Arka ışık",
+            Self::Left => "Sol",
+            Self::Right => "Sağ",
+        }
+    }
+
+    /// Metot adlarındaki bölge eki: `setLogoStatic` içindeki `Logo`.
+    fn infix(self) -> &'static str {
+        match self {
+            Self::Main => "",
+            Self::Logo => "Logo",
+            Self::Scroll => "Scroll",
+            Self::Backlight => "Backlight",
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+
+    fn effect_interface(self) -> &'static str {
+        match self {
+            Self::Main => "razer.device.lighting.chroma",
+            Self::Logo => "razer.device.lighting.logo",
+            Self::Scroll => "razer.device.lighting.scroll",
+            Self::Backlight => "razer.device.lighting.backlight",
+            Self::Left => "razer.device.lighting.left",
+            Self::Right => "razer.device.lighting.right",
+        }
+    }
+
+    fn brightness_interface(self) -> &'static str {
+        match self {
+            Self::Main => "razer.device.lighting.brightness",
+            other => other.effect_interface(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Effect {
+    None,
+    Static,
+    Spectrum,
+    Wave,
+    Wheel,
+    Reactive,
+    BreathSingle,
+    BreathDual,
+    BreathRandom,
+    Starlight,
+}
+
+impl Effect {
+    pub const ALL: [Self; 10] = [
+        Self::None,
+        Self::Static,
+        Self::Spectrum,
+        Self::Wave,
+        Self::Wheel,
+        Self::Reactive,
+        Self::BreathSingle,
+        Self::BreathDual,
+        Self::BreathRandom,
+        Self::Starlight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Kapalı",
+            Self::Static => "Sabit",
+            Self::Spectrum => "Spektrum",
+            Self::Wave => "Dalga",
+            Self::Wheel => "Çark",
+            Self::Reactive => "Tepkili",
+            Self::BreathSingle => "Nefes (tek renk)",
+            Self::BreathDual => "Nefes (iki renk)",
+            Self::BreathRandom => "Nefes (rastgele)",
+            Self::Starlight => "Yıldız ışığı",
+        }
+    }
+
+    pub fn color_count(self) -> usize {
+        match self {
+            Self::Static | Self::Reactive | Self::BreathSingle => 1,
+            Self::BreathDual => 2,
+            Self::None
+            | Self::Spectrum
+            | Self::Wave
+            | Self::Wheel
+            | Self::BreathRandom
+            | Self::Starlight => 0,
+        }
+    }
+
+    pub fn has_speed(self) -> bool {
+        matches!(self, Self::Reactive | Self::Starlight)
+    }
+
+    pub fn has_direction(self) -> bool {
+        matches!(self, Self::Wave | Self::Wheel)
+    }
+
+    fn method(self, zone: Zone) -> String {
+        let suffix = match self {
+            Self::None => "None",
+            Self::Static => "Static",
+            Self::Spectrum => "Spectrum",
+            Self::Wave => "Wave",
+            Self::Wheel => "Wheel",
+            Self::Reactive => "Reactive",
+            Self::BreathSingle => "BreathSingle",
+            Self::BreathDual => "BreathDual",
+            Self::BreathRandom => "BreathRandom",
+            Self::Starlight => "StarlightRandom",
+        };
+        format!("set{}{suffix}", zone.infix())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectArgs {
+    pub color: Rgb,
+    pub color2: Rgb,
+    /// 1 (kısa) ile 4 (uzun) arası.
+    pub speed: u8,
+    /// 1 veya 2.
+    pub direction: i32,
+}
+
+impl Default for EffectArgs {
+    fn default() -> Self {
+        Self {
+            color: Rgb([0x44, 0xD6, 0x2C]),
+            color2: Rgb([0x00, 0x66, 0xFF]),
+            speed: 2,
+            direction: 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ZoneState {
+    pub zone: Zone,
+    pub effects: Vec<Effect>,
+    pub brightness: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Battery {
+    /// Cihaz uykudayken veya kapalıyken okunamaz.
+    pub percent: Option<f64>,
+    pub charging: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dpi {
+    pub x: u16,
+    pub y: u16,
+    pub max: u16,
+    /// Bazı eski fareler tek DPI değeri alır; daemon onlarda y = 0 bekler.
+    pub single_axis: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Device {
+    pub serial: String,
+    pub name: String,
+    pub kind: String,
+    pub firmware: Option<String>,
+    pub battery: Option<Battery>,
+    pub dpi: Option<Dpi>,
+    pub zones: Vec<ZoneState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Snapshot {
+    pub devices: Vec<Device>,
+    pub sync_effects: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    Refresh,
+    Effect {
+        serial: String,
+        zone: Zone,
+        effect: Effect,
+        args: EffectArgs,
+    },
+    Brightness {
+        serial: String,
+        zone: Zone,
+        percent: f64,
+    },
+    Dpi {
+        serial: String,
+        x: u16,
+        y: u16,
+    },
+    SyncEffects(bool),
+}
+
+/// Cihazın D-Bus'ta sunduğu `arayüz.metot` adları.
+struct Capabilities(HashSet<String>);
+
+impl Capabilities {
+    fn from_xml(xml: &str) -> Result<Self> {
+        let node = zbus_xml::Node::from_reader(xml.as_bytes())?;
+        Ok(Self(
+            node.interfaces()
+                .iter()
+                .flat_map(|interface| {
+                    interface
+                        .methods()
+                        .iter()
+                        .map(move |method| format!("{}.{}", interface.name(), method.name()))
+                })
+                .collect(),
+        ))
+    }
+
+    fn has(&self, interface: &str, method: &str) -> bool {
+        self.0.contains(&format!("{interface}.{method}"))
+    }
+
+    fn effects(&self, zone: Zone) -> Vec<Effect> {
+        Effect::ALL
+            .into_iter()
+            .filter(|effect| self.has(zone.effect_interface(), &effect.method(zone)))
+            .collect()
+    }
+}
+
+pub struct Client {
+    connection: Connection,
+}
+
+impl Client {
+    pub fn connect() -> Result<Self> {
+        let connection = Connection::session().context("oturum D-Bus'ına bağlanılamadı")?;
+        Ok(Self { connection })
+    }
+
+    fn call<B, R>(&self, path: &str, interface: &str, method: &str, body: &B) -> Result<R>
+    where
+        B: serde::Serialize + DynamicType,
+        R: serde::de::DeserializeOwned + zbus::zvariant::Type,
+    {
+        let reply = self
+            .connection
+            .call_method(Some(BUS), path, Some(interface), method, body)
+            .map_err(explain)?;
+        reply
+            .body()
+            .deserialize()
+            .with_context(|| format!("{method} yanıtı çözülemedi"))
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        let serials: Vec<String> = self.call(ROOT_PATH, "razer.devices", "getDevices", &())?;
+        let devices = serials
+            .into_iter()
+            .map(|serial| self.device(serial))
+            .collect::<Result<_>>()?;
+        let sync_effects = self.call(ROOT_PATH, "razer.devices", "getSyncEffects", &())?;
+        Ok(Snapshot {
+            devices,
+            sync_effects,
+        })
+    }
+
+    fn device(&self, serial: String) -> Result<Device> {
+        const MISC: &str = "razer.device.misc";
+        const POWER: &str = "razer.device.power";
+
+        let path = device_path(&serial);
+        let xml: String = self.call(
+            &path,
+            "org.freedesktop.DBus.Introspectable",
+            "Introspect",
+            &(),
+        )?;
+        let caps = Capabilities::from_xml(&xml)
+            .with_context(|| format!("{serial} cihazının özellikleri okunamadı"))?;
+
+        let battery = caps.has(POWER, "getBattery").then(|| Battery {
+            percent: self
+                .call(&path, POWER, "getBattery", &())
+                .ok()
+                .filter(|percent: &f64| *percent >= 0.0),
+            charging: self.call(&path, POWER, "isCharging", &()).unwrap_or(false),
+        });
+
+        let zones = Zone::ALL
+            .into_iter()
+            .filter_map(|zone| {
+                let interface = zone.brightness_interface();
+                let getter = format!("get{}Brightness", zone.infix());
+                let brightness = caps
+                    .has(interface, &getter)
+                    .then(|| self.call(&path, interface, &getter, &()).ok())
+                    .flatten();
+                let effects = caps.effects(zone);
+                (!effects.is_empty() || brightness.is_some()).then_some(ZoneState {
+                    zone,
+                    effects,
+                    brightness,
+                })
+            })
+            .collect();
+
+        Ok(Device {
+            name: self.call(&path, MISC, "getDeviceName", &())?,
+            kind: self.call(&path, MISC, "getDeviceType", &())?,
+            firmware: self.call(&path, MISC, "getFirmware", &()).ok(),
+            battery,
+            dpi: self.dpi(&path, &caps),
+            zones,
+            serial,
+        })
+    }
+
+    fn dpi(&self, path: &str, caps: &Capabilities) -> Option<Dpi> {
+        const DPI: &str = "razer.device.dpi";
+        if !caps.has(DPI, "setDPI") {
+            return None;
+        }
+        let current: Vec<i32> = self.call(path, DPI, "getDPI", &()).ok()?;
+        let single_axis = caps.has(DPI, "availableDPI");
+        let max = if single_axis {
+            let available: Vec<i32> = self.call(path, DPI, "availableDPI", &()).ok()?;
+            available.into_iter().max()?
+        } else {
+            self.call(path, DPI, "maxDPI", &()).ok()?
+        };
+        let x = u16::try_from(*current.first()?).ok()?;
+        Some(Dpi {
+            x,
+            y: current
+                .get(1)
+                .and_then(|y| u16::try_from(*y).ok())
+                .unwrap_or(x),
+            max: u16::try_from(max).ok()?,
+            single_axis,
+        })
+    }
+
+    pub fn run(&self, command: &Command) -> Result<()> {
+        match command {
+            Command::Refresh => Ok(()),
+            Command::Effect {
+                serial,
+                zone,
+                effect,
+                args,
+            } => self.set_effect(serial, *zone, *effect, *args),
+            Command::Brightness {
+                serial,
+                zone,
+                percent,
+            } => {
+                ensure!(
+                    (0.0..=100.0).contains(percent),
+                    "parlaklık 0 ile 100 arasında olmalı"
+                );
+                self.call(
+                    &device_path(serial),
+                    zone.brightness_interface(),
+                    &format!("set{}Brightness", zone.infix()),
+                    percent,
+                )
+            }
+            Command::Dpi { serial, x, y } => {
+                let path = device_path(serial);
+                self.call(&path, "razer.device.dpi", "setDPI", &(*x, *y))
+            }
+            Command::SyncEffects(enabled) => {
+                self.call(ROOT_PATH, "razer.devices", "syncEffects", enabled)
+            }
+        }
+    }
+
+    fn set_effect(&self, serial: &str, zone: Zone, effect: Effect, args: EffectArgs) -> Result<()> {
+        ensure!((1..=4).contains(&args.speed), "hız 1 ile 4 arasında olmalı");
+        ensure!((1..=2).contains(&args.direction), "yön 1 veya 2 olmalı");
+        let path = device_path(serial);
+        let interface = zone.effect_interface();
+        let method = effect.method(zone);
+        let Rgb([r, g, b]) = args.color;
+        let Rgb([r2, g2, b2]) = args.color2;
+        match effect {
+            Effect::None | Effect::Spectrum | Effect::BreathRandom => {
+                self.call(&path, interface, &method, &())
+            }
+            Effect::Static | Effect::BreathSingle => {
+                self.call(&path, interface, &method, &(r, g, b))
+            }
+            Effect::Wave | Effect::Wheel => self.call(&path, interface, &method, &args.direction),
+            Effect::Reactive => self.call(&path, interface, &method, &(r, g, b, args.speed)),
+            Effect::BreathDual => self.call(&path, interface, &method, &(r, g, b, r2, g2, b2)),
+            Effect::Starlight => self.call(&path, interface, &method, &args.speed),
+        }
+    }
+}
+
+impl Dpi {
+    /// Komut satırından gelen değerleri cihazın kabul edeceği çifte çevirir.
+    pub fn target(self, x: u16, y: Option<u16>) -> Result<(u16, u16)> {
+        let range = MIN_DPI..=self.max;
+        let y = y.unwrap_or(x);
+        ensure!(
+            range.contains(&x) && range.contains(&y),
+            "DPI {MIN_DPI} ile {} arasında olmalı",
+            self.max
+        );
+        Ok((x, if self.single_axis { 0 } else { y }))
+    }
+
+    pub fn range(self) -> std::ops::RangeInclusive<u16> {
+        MIN_DPI..=self.max
+    }
+}
+
+/// Seri numarası ya da adın bir parçasıyla tek bir cihaz bulur.
+pub fn find_device<'a>(devices: &'a [Device], query: &str) -> Result<&'a Device> {
+    if let Some(device) = devices.iter().find(|device| device.serial == query) {
+        return Ok(device);
+    }
+    let needle = query.to_lowercase();
+    let mut matches = devices
+        .iter()
+        .filter(|device| device.name.to_lowercase().contains(&needle));
+    match (matches.next(), matches.next()) {
+        (Some(device), None) => Ok(device),
+        (None, _) => bail!("\"{query}\" ile eşleşen cihaz yok"),
+        (Some(first), Some(second)) => bail!(
+            "\"{query}\" birden fazla cihazla eşleşiyor: {}, {}",
+            first.name,
+            second.name
+        ),
+    }
+}
+
+fn device_path(serial: &str) -> String {
+    format!("{ROOT_PATH}/device/{serial}")
+}
+
+fn explain(error: zbus::Error) -> anyhow::Error {
+    let hint = match &error {
+        zbus::Error::MethodError(name, _, _) => match name.as_str() {
+            "org.freedesktop.DBus.Error.ServiceUnknown" => {
+                "OpenRazer daemon çalışmıyor (openrazer-daemon)"
+            }
+            "org.freedesktop.DBus.Error.UnknownMethod" => "cihaz bu özelliği desteklemiyor",
+            _ => return error.into(),
+        },
+        _ => return error.into(),
+    };
+    // Asıl hata Python izi içerebildiği için kullanıcıya yalnızca açıklaması gösterilir.
+    anyhow::Error::msg(hint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(serial: &str, name: &str) -> Device {
+        Device {
+            serial: serial.into(),
+            name: name.into(),
+            kind: "mouse".into(),
+            firmware: None,
+            battery: None,
+            dpi: None,
+            zones: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rgb_parses_hex_with_and_without_hash() {
+        let expected = Rgb([0x44, 0xD6, 0x2C]);
+        assert_eq!("#44D62C".parse::<Rgb>().unwrap(), expected);
+        assert_eq!("44d62c".parse::<Rgb>().unwrap(), expected);
+    }
+
+    #[test]
+    fn rgb_rejects_wrong_length_sign_and_non_ascii() {
+        for bad in ["", "44D62", "+4D62C", "ğğğ", "44D62CFF"] {
+            assert!(bad.parse::<Rgb>().is_err(), "{bad} kabul edildi");
+        }
+    }
+
+    #[test]
+    fn capabilities_list_only_effects_of_the_requested_zone() {
+        let xml = r#"<node>
+            <interface name="razer.device.lighting.chroma"><method name="setStatic"/></interface>
+            <interface name="razer.device.lighting.logo"><method name="setLogoWave"/></interface>
+        </node>"#;
+        let caps = Capabilities::from_xml(xml).unwrap();
+        assert_eq!(caps.effects(Zone::Main), [Effect::Static]);
+        assert_eq!(caps.effects(Zone::Logo), [Effect::Wave]);
+        assert!(caps.effects(Zone::Scroll).is_empty());
+    }
+
+    #[test]
+    fn find_device_matches_serial_or_partial_name() {
+        let devices = [
+            device("A1", "Razer Cobra Pro"),
+            device("B2", "Razer BlackWidow V4"),
+        ];
+        assert_eq!(find_device(&devices, "B2").unwrap().serial, "B2");
+        assert_eq!(find_device(&devices, "cobra").unwrap().serial, "A1");
+    }
+
+    #[test]
+    fn find_device_rejects_ambiguous_and_unknown_names() {
+        let devices = [
+            device("A1", "Razer Cobra Pro"),
+            device("B2", "Razer BlackWidow V4"),
+        ];
+        assert!(find_device(&devices, "razer").is_err());
+        assert!(find_device(&devices, "viper").is_err());
+    }
+
+    #[test]
+    fn dpi_target_checks_range_and_zeroes_y_on_single_axis_mice() {
+        let dpi = Dpi {
+            x: 800,
+            y: 800,
+            max: 30000,
+            single_axis: false,
+        };
+        assert_eq!(dpi.target(1600, None).unwrap(), (1600, 1600));
+        assert_eq!(dpi.target(1600, Some(800)).unwrap(), (1600, 800));
+        assert!(dpi.target(30001, None).is_err());
+        assert!(dpi.target(50, None).is_err());
+        let single = Dpi {
+            single_axis: true,
+            ..dpi
+        };
+        assert_eq!(single.target(1800, None).unwrap(), (1800, 0));
+    }
+}
