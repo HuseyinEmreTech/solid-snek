@@ -182,7 +182,10 @@ impl App {
             }
             ui.separator();
             if ui
-                .checkbox(&mut snapshot.sync_effects, "Efekti tüm cihazlara uygula")
+                .checkbox(
+                    &mut snapshot.sync_effects,
+                    "Efekt ve parlaklığı tüm cihazlara uygula",
+                )
                 .changed()
             {
                 commands.push(Command::SyncEffects(snapshot.sync_effects));

@@ -61,7 +61,7 @@ enum DaemonAction {
         x: u16,
         y: Option<u16>,
     },
-    /// Bir cihaza verilen efektin diğerlerine de uygulanmasını açar/kapatır
+    /// Bir cihaza verilen efekt ve parlaklığın diğerlerine de uygulanmasını açar/kapatır
     Sync { state: Switch },
 }
 
