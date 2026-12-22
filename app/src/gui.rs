@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel}
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use eframe::egui::{self, Frame, Id, Margin, Panel, Rect, RichText, Sense, Slider, Ui};
+use eframe::egui::{self, Frame, Id, Margin, Panel, Rect, RichText, Sense, Slider, Ui, vec2};
 
 use crate::daemon::{
     Battery, Client, Command, DaemonMissing, Device, Effect, EffectArgs, Rgb, Settings, Snapshot,
@@ -18,7 +18,7 @@ use crate::keys::{KeyColors, Keyboard};
 use crate::lang::t;
 use crate::preview::{self, Kind, Light, Pattern};
 use crate::{pairing, theme};
-use widgets::{chip, color_field, focus_ring, rail_item, switch, tab, tile};
+use widgets::{chip, color_field, focus_ring, primary, rail_item, slider, switch, tab, tile};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const FRAME: Duration = Duration::from_millis(33);
@@ -317,7 +317,11 @@ impl eframe::App for App {
         let mut state = self.state.take();
 
         Panel::left("rail")
-            .exact_size(248.0)
+            .exact_size(if ui.available_width() < 1000.0 {
+                212.0
+            } else {
+                248.0
+            })
             .resizable(false)
             .show_separator_line(false)
             .frame(
@@ -377,7 +381,8 @@ impl App {
                     self.pairing_open = false;
                 }
             }
-            sync = Some(&mut snapshot.sync_effects);
+            // Tek cihazda eşitlenecek bir şey yoktur.
+            sync = (snapshot.devices.len() > 1).then_some(&mut snapshot.sync_effects);
         }
         if self.nari {
             let hint = t("Kulaklığı eşleştir", "Pair the headset");
@@ -428,7 +433,7 @@ impl App {
                 ui.colored_label(theme::WARNING, error);
             }
             ui.horizontal(|ui| {
-                if offer_start && ui.button(t("Başlat", "Start")).clicked() {
+                if offer_start && primary(ui, t("Başlat", "Start")) {
                     commands.push(Command::StartDaemon);
                 }
                 if ui.button(t("Yeniden dene", "Try again")).clicked() {
@@ -457,7 +462,7 @@ impl App {
                     "Check the cable or USB receiver. If you just installed the app, log out and \
                      back in: device permission starts working then.",
                 ),
-                |ui| retry = ui.button(t("Yeniden ara", "Search again")).clicked(),
+                |ui| retry = primary(ui, t("Yeniden ara", "Search again")),
             );
             if retry {
                 self.queue(Command::Refresh);
@@ -660,6 +665,9 @@ impl App {
 
     fn key_controls(&mut self, ui: &mut Ui, keys: &mut KeyColors) -> bool {
         color_field(ui, t("Fırça", "Brush"), &mut self.brush.0);
+        if chip(ui, self.brush == Rgb([0; 3]), t("Silgi", "Eraser")) {
+            self.brush = Rgb([0; 3]);
+        }
         ui.add_space(14.0);
         let mut changed = false;
         if ui.button(t("Hepsini boya", "Paint all")).clicked() {
@@ -672,8 +680,8 @@ impl App {
         }
         ui.label(
             RichText::new(t(
-                "Boyamak için tuşlara tıkla ya da sürükle.",
-                "Click or drag across keys to paint.",
+                "Tuşlara tıkla ya da sürükle.",
+                "Click or drag across keys.",
             ))
             .color(theme::MUTED),
         );
@@ -712,7 +720,8 @@ fn tiles(
     } else {
         count
     };
-    let width = width_for(columns).min(*TILE_WIDTH.end());
+    let height = if columns < count { 46.0 } else { 68.0 };
+    let size = vec2(width_for(columns).min(*TILE_WIDTH.end()), height);
     let keys_shown = keys.is_some_and(|keys| keys.active);
     let brightness = state
         .brightness
@@ -728,7 +737,7 @@ fn tiles(
     egui::Grid::new("effects")
         .num_columns(columns)
         .spacing([TILE_GAP, 12.0])
-        .min_col_width(width)
+        .min_col_width(size.x)
         .show(ui, |ui| {
             let mut column = 0;
             let mut next = |ui: &mut Ui| {
@@ -744,7 +753,7 @@ fn tiles(
                 {
                     let light = light(Pattern::Keys(keys));
                     let label = t("Tuş tuş", "Per key");
-                    if tile(ui, width, keys_shown, label, &light, theme::PANEL).clicked() {
+                    if tile(ui, size, keys_shown, label, &light).clicked() {
                         picked = Some(Picked::Keys);
                     }
                     next(ui);
@@ -752,7 +761,7 @@ fn tiles(
                 let selected = !keys_shown && state.current == Some(effect);
                 let light = light(Pattern::Effect(effect, state.args));
                 let label = t(family.name.0, family.name.1);
-                if tile(ui, width, selected, label, &light, theme::PANEL).clicked() {
+                if tile(ui, size, selected, label, &light).clicked() {
                     picked = Some(Picked::Effect(effect));
                 }
                 next(ui);
@@ -888,11 +897,11 @@ fn speeds(effect: Effect) -> &'static [SpeedLabel] {
 }
 
 fn brightness_row(ui: &mut Ui, percent: &mut f64) -> bool {
-    let label = ui.label(t("Parlaklık", "Brightness"));
-    let slider = Slider::new(percent, 0.0..=100.0)
+    ui.label(t("Parlaklık", "Brightness"));
+    let control = Slider::new(percent, 0.0..=100.0)
         .fixed_decimals(0)
         .custom_formatter(|value, _| percent_text(value));
-    let mut changed = ui.add(slider).labelled_by(label.id).changed();
+    let mut changed = slider(ui, control, t("Parlaklık", "Brightness"));
     if *percent == 0.0 {
         ui.colored_label(
             theme::WARNING,
@@ -901,7 +910,7 @@ fn brightness_row(ui: &mut Ui, percent: &mut f64) -> bool {
                 "The light is off, your color will not show.",
             ),
         );
-        if ui.button(t("Işığı aç", "Turn on")).clicked() {
+        if primary(ui, t("Işığı aç", "Turn on")) {
             *percent = 100.0;
             changed = true;
         }
@@ -1062,7 +1071,7 @@ impl App {
                     }
                 }
                 ui.add_space(6.0);
-                start = ui.button(t("Eşleştir", "Pair")).clicked();
+                start = primary(ui, t("Eşleştir", "Pair"));
             });
         if start {
             let (tx, rx) = channel();

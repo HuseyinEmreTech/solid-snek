@@ -2,26 +2,16 @@
 
 use std::ops::RangeInclusive;
 
-use eframe::egui::{Frame, Margin, ScrollArea, Slider, Ui};
+use eframe::egui::{Button, Frame, Margin, RichText, ScrollArea, Slider, Ui, vec2};
 
 use super::MARGIN;
-use super::widgets::{chip, heading, hint, switch, tile};
+use super::widgets::{chip, heading, hint, slider};
 use crate::daemon::{
-    Command, Device, Dpi, DpiStages, Effect, EffectArgs, IDLE_MINUTES, LOW_BATTERY_PERCENT,
-    MAX_DPI_STAGES, Rgb, Setting,
+    Command, Device, Dpi, DpiStages, IDLE_MINUTES, LOW_BATTERY_PERCENT, MAX_DPI_STAGES, Setting,
 };
 use crate::lang::t;
-use crate::preview::{Light, Pattern};
 use crate::theme;
 
-/// Kademeler farede de renkle ayırt edilir; buradakiler yalnızca ekrandaki sıralarıdır.
-const STAGE_COLORS: [Rgb; MAX_DPI_STAGES] = [
-    Rgb([0xFF, 0x2E, 0x63]),
-    Rgb([0xFF, 0x8A, 0x1E]),
-    Rgb([0x35, 0xE0, 0x8C]),
-    Rgb([0x2B, 0xB8, 0xFF]),
-    Rgb([0x8B, 0x5C, 0xFF]),
-];
 const SECTION_GAP: f32 = 30.0;
 
 pub fn page(ui: &mut Ui, device: &mut Device) -> Vec<Command> {
@@ -50,8 +40,8 @@ fn sections(ui: &mut Ui, device: &mut Device, commands: &mut Vec<Command>) {
                 hint(
                     ui,
                     t(
-                        "Farenin DPI düğmesi bu kademeler arasında gezer.",
-                        "The DPI button on the mouse steps through these stages.",
+                        "Fare şu an seçili kademede. DPI düğmesi bu kademeler arasında gezer.",
+                        "The mouse is on the selected stage now. Its DPI button steps through them.",
                     ),
                 );
                 if stages_editor(ui, stages, dpi.range()) {
@@ -98,10 +88,14 @@ fn sections(ui: &mut Ui, device: &mut Device, commands: &mut Vec<Command>) {
             "Oyundayken yanlışlıkla çıkmayı önler: Super, Alt+Tab ve Alt+F4 çalışmaz.",
             "Prevents leaving a game by accident: Super, Alt+Tab and Alt+F4 stop working.",
         );
-        ui.scope(|ui| {
-            ui.set_max_width(440.0);
-            if switch(ui, enabled, t("Oyun modu", "Game mode"), text).changed() {
-                commands.push(set(Setting::GameMode(*enabled)));
+        heading(ui, t("Oyun modu", "Game mode"));
+        hint(ui, text);
+        ui.horizontal(|ui| {
+            for (value, label) in [(false, t("Kapalı", "Off")), (true, t("Açık", "On"))] {
+                if chip(ui, *enabled == value, label) && *enabled != value {
+                    *enabled = value;
+                    commands.push(set(Setting::GameMode(value)));
+                }
             }
         });
         ui.add_space(SECTION_GAP);
@@ -115,8 +109,8 @@ fn sections(ui: &mut Ui, device: &mut Device, commands: &mut Vec<Command>) {
                 "Without use, the device sleeps after this time to save battery.",
             ),
         );
-        let slider = Slider::new(minutes, IDLE_MINUTES).suffix(t(" dk", " min"));
-        if named(ui, slider, t("Uyku süresi", "Sleep after")) {
+        let control = Slider::new(minutes, IDLE_MINUTES).suffix(t(" dk", " min"));
+        if slider(ui, control, t("Uyku süresi", "Sleep after")) {
             commands.push(set(Setting::IdleMinutes(*minutes)));
         }
         ui.add_space(SECTION_GAP);
@@ -130,9 +124,9 @@ fn sections(ui: &mut Ui, device: &mut Device, commands: &mut Vec<Command>) {
                 "The device warns with its own light at this level.",
             ),
         );
-        let slider = Slider::new(percent, LOW_BATTERY_PERCENT)
+        let control = Slider::new(percent, LOW_BATTERY_PERCENT)
             .custom_formatter(|value, _| super::percent_text(value));
-        if named(ui, slider, t("Düşük pil uyarısı", "Low battery warning")) {
+        if slider(ui, control, t("Düşük pil uyarısı", "Low battery warning")) {
             commands.push(set(Setting::LowBattery(*percent)));
         }
         ui.add_space(SECTION_GAP);
@@ -149,18 +143,10 @@ fn sections(ui: &mut Ui, device: &mut Device, commands: &mut Vec<Command>) {
     );
 }
 
-/// Başlığı zaten üstünde olan kaydırıcı; adı yalnızca ekran okuyucuya verilir.
-fn named(ui: &mut Ui, slider: Slider<'_>, name: &str) -> bool {
-    let response = ui.add(slider);
-    ui.ctx()
-        .accesskit_node_builder(response.id, |node| node.set_label(name));
-    response.changed()
-}
-
 fn dpi_sliders(ui: &mut Ui, dpi: &mut Dpi) -> bool {
     let range = dpi.range();
     if dpi.single_axis || dpi.x == dpi.y {
-        let changed = named(ui, dpi_slider(&mut dpi.x, range), "DPI");
+        let changed = slider(ui, dpi_slider(&mut dpi.x, range), "DPI");
         dpi.y = dpi.x;
         return changed;
     }
@@ -168,7 +154,7 @@ fn dpi_sliders(ui: &mut Ui, dpi: &mut Dpi) -> bool {
     for (axis, value) in [("X", &mut dpi.x), ("Y", &mut dpi.y)] {
         ui.horizontal(|ui| {
             ui.label(axis);
-            changed |= named(ui, dpi_slider(value, range.clone()), axis);
+            changed |= slider(ui, dpi_slider(value, range.clone()), axis);
         });
     }
     changed
@@ -183,32 +169,16 @@ fn stages_editor(ui: &mut Ui, stages: &mut DpiStages, range: RangeInclusive<u16>
     let mut changed = false;
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        for ((number, (x, y)), color) in (1..).zip(&stages.values).zip(STAGE_COLORS) {
-            let args = EffectArgs {
-                color,
-                ..EffectArgs::default()
-            };
-            let light = Light {
-                pattern: Pattern::Effect(Effect::Static, args),
-                brightness: 1.0,
-                time: None,
-            };
+        ui.spacing_mut().button_padding = vec2(20.0, 12.0);
+        for (number, (x, y)) in (1..).zip(&stages.values) {
             let label = if x == y {
                 x.to_string()
             } else {
                 format!("{x}×{y}")
             };
-            if tile(
-                ui,
-                96.0,
-                stages.active == number,
-                &label,
-                &light,
-                theme::GROUND,
-            )
-            .clicked()
-                && stages.active != number
-            {
+            let label = RichText::new(label).font(theme::bold(18.0));
+            let selected = stages.active == number;
+            if ui.add(Button::new(label).selected(selected)).clicked() && !selected {
                 stages.active = number;
                 changed = true;
             }
@@ -219,7 +189,7 @@ fn stages_editor(ui: &mut Ui, stages: &mut DpiStages, range: RangeInclusive<u16>
         let active = usize::from(stages.active).saturating_sub(1);
         // Eksenleri farklı kademe pencereden değiştirilmez, yoksa Y değeri kaybolur.
         if let Some((x, y)) = stages.values.get_mut(active).filter(|(x, y)| x == y) {
-            if named(
+            if slider(
                 ui,
                 dpi_slider(x, range),
                 t("Seçili kademe", "Selected stage"),

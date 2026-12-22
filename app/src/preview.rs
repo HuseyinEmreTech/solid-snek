@@ -189,7 +189,8 @@ pub fn raster_tile(painter: &Painter, rect: Rect, light: &Light<'_>, ground: Col
             | Effect::StarlightSingle
             | Effect::StarlightDual
             | Effect::Reactive => (Some(8.0), true),
-            Effect::Ripple | Effect::RippleRandom => (None, true),
+            // Hiç değişmeyen ışık düz görünür, yanıp sönen nefesle karışmaz.
+            Effect::Ripple | Effect::RippleRandom | Effect::Static | Effect::None => (None, true),
             _ => (None, false),
         },
     };
@@ -299,7 +300,7 @@ pub fn copper_strip(painter: &Painter, rect: Rect, light: &Light<'_>) {
         for step in 0..=STEPS {
             let along = step as f32 / STEPS as f32;
             let column = (along * 22.0).round() as usize;
-            let color = light.at(along, 0.5, (2, column));
+            let color = unlit(light.at(along, 0.5, (2, column)));
             let shaded = Color32::from_rgb(
                 (f32::from(color.r()) * shade) as u8,
                 (f32::from(color.g()) * shade) as u8,
@@ -354,7 +355,8 @@ pub fn keyboard(
                 strip.min + vec2(step as f32 * width, 0.0),
                 vec2(width + 0.5, strip.height()),
             );
-            painter.rect_filled(piece, 0.0, light.at(along, 1.0, (6, step * 22 / STEPS)));
+            let color = light.at(along, 1.0, (6, step * 22 / STEPS));
+            painter.rect_filled(piece, 0.0, unlit(color));
         }
     }
     painter.rect_filled(body, radius, theme::DEVICE_BODY);
@@ -374,7 +376,7 @@ pub fn keyboard(
             let y = (key.y + key.height / 2.0) / keyboard.height;
             let color = light.at(x, y, (key.row, key.column));
             // Işık tuşun altından taşar: önce ışık, üstüne tuş kapağı.
-            painter.rect_filled(rect, unit * 0.14, color);
+            painter.rect_filled(rect, unit * 0.14, unlit(color));
             let cap = rect.shrink(unit * 0.065);
             painter.rect_filled(cap, unit * 0.1, theme::KEY_CAP);
             let size = if key.label.chars().count() > 1 {
@@ -398,6 +400,16 @@ pub fn keyboard(
         keys,
         underglow: strip.expand2(vec2(0.0, unit * 0.12)),
     }
+}
+
+/// Yanmayan ışık siyah bir delik değil, sönük bir parça olarak görünür.
+fn unlit(color: Color32) -> Color32 {
+    let off = theme::LED_OFF;
+    Color32::from_rgb(
+        color.r().max(off.r()),
+        color.g().max(off.g()),
+        color.b().max(off.b()),
+    )
 }
 
 /// Tuş yazısı ışığın açık tonudur; sönük ışıkta bile okunabilsin.
@@ -434,7 +446,7 @@ pub fn mouse(painter: &Painter, area: Rect, device: &Device, selected: Zone, tim
         state.map(|state| Light::of(state, None, time))
     };
     let color = |zone: Zone, x: f32, y: f32, cell: usize| {
-        light(zone).map_or(theme::KEY_CAP, |light| light.at(x, y, (3, cell)))
+        light(zone).map_or(theme::LED_OFF, |light| unlit(light.at(x, y, (3, cell))))
     };
 
     // Kenar ışığı gövdenin çevresinde, gövdenin biraz dışından görünür.
@@ -576,7 +588,7 @@ pub fn plate(painter: &Painter, area: Rect, light: &Light<'_>) {
                     vec2(width + 0.5, 10.0),
                 ),
                 0.0,
-                light.at(along, y, (2, step / 2)),
+                unlit(light.at(along, y, (2, step / 2))),
             );
         }
     }

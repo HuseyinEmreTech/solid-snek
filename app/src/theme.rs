@@ -21,6 +21,7 @@ pub const YELLOW: Color32 = Color32::from_rgb(0xFF, 0xE1, 0x4A);
 pub const WARNING: Color32 = Color32::from_rgb(0xFF, 0xB0, 0x8A);
 pub const DEVICE_BODY: Color32 = Color32::from_rgb(0x07, 0x04, 0x17);
 pub const KEY_CAP: Color32 = Color32::from_rgb(0x15, 0x0F, 0x30);
+pub const LED_OFF: Color32 = Color32::from_rgb(0x24, 0x1B, 0x4B);
 pub const KEY_LEGEND: Color32 = Color32::from_rgb(0x6C, 0x62, 0x9C);
 pub const TILE_GROUND: Color32 = Color32::from_rgb(0x1D, 0x15, 0x3F);
 
