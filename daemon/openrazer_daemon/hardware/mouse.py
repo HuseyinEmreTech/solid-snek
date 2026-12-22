@@ -1566,6 +1566,8 @@ class RazerCobraProWired(__RazerDevice):
 
     USB_VID = 0x1532
     USB_PID = 0x00AF
+    HAS_MATRIX = True
+    MATRIX_DIMS = [1, 11]
 
     METHODS = ['get_device_type_mouse',
                'max_dpi', 'get_dpi_xy', 'set_dpi_xy', 'get_dpi_stages', 'set_dpi_stages',
@@ -1579,6 +1581,8 @@ class RazerCobraProWired(__RazerDevice):
                'set_logo_wave', 'set_logo_static', 'set_logo_spectrum', 'set_logo_none',
                # Scroll wheel (partial support)
                'set_scroll_wave', 'set_scroll_static', 'set_scroll_spectrum', 'set_scroll_none',
+               # Can set custom matrix effects
+               'set_custom_effect', 'set_key_row',
                # Battery
                'get_battery', 'is_charging', 'get_idle_time', 'set_idle_time', 'get_low_battery_threshold', 'set_low_battery_threshold']
 

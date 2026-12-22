@@ -32,7 +32,8 @@ class EffectSync(object):
         """
         if not isinstance(msg, tuple):
             self._logger.warning("Got msg that was not a tuple")
-        elif msg[0] == 'effect':
+        elif msg[0] == 'effect' and msg[2] != 'setCustom':
+            # A custom frame only fits the device it was drawn for, so it is never synced
             # We have a message directed at us
             # MSG format
             #  0         1       2             3
