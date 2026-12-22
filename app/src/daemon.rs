@@ -76,7 +76,7 @@ impl Zone {
         match self {
             Self::Main => t("Tüm cihaz", "Whole device"),
             Self::Logo => t("Logo", "Logo"),
-            Self::Scroll => t("Tekerlek", "Wheel"),
+            Self::Scroll => t("Tekerlek", "Scroll wheel"),
             Self::Backlight => t("Arka ışık", "Backlight"),
             Self::Left => t("Sol", "Left"),
             Self::Right => t("Sağ", "Right"),

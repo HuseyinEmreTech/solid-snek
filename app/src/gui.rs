@@ -17,7 +17,7 @@ use crate::daemon::{
 };
 use crate::desk::{self, Desk, Item, Scene, Show};
 use crate::keys::{KeyColors, Keyboard};
-use crate::lang::t;
+use crate::lang::{fill, t};
 use crate::preview::{self, Kind, Light, Pattern, Track, WHOLE};
 use crate::{pairing, theme};
 use widgets::{chip, color_field, focus_ring, primary, rail_item, slider, switch, tab, tile};
@@ -1343,9 +1343,9 @@ fn paint_keys(
         } else if twins.count() > 1 {
             // Ekran okuyucuda iki Shift birbirinden ayrılsın.
             let (row, column) = (key.row + 1, key.column);
-            let place = t(
-                format!("{row}. satır {column}. sütun"),
-                format!("row {row} column {column}"),
+            let place = fill(
+                t("{}. satır {}. sütun", "row {} column {}"),
+                &[&row.to_string(), &column.to_string()],
             );
             format!("{}, {place}", key.label)
         } else {
@@ -1500,7 +1500,7 @@ fn short_name(name: &str) -> &str {
 
 fn subtitle(device: &Device) -> String {
     if let Some(battery) = device.battery {
-        return format!("{} {}", t("Pil", "Battery"), battery_text(battery));
+        return fill(t("Pil {}", "Battery {}"), &[&battery_text(battery)]);
     }
     if device.keys.as_ref().is_some_and(|keys| keys.active) {
         return t("Tuş tuş", "Per key").to_owned();
@@ -1513,7 +1513,7 @@ fn subtitle(device: &Device) -> String {
 }
 
 pub fn percent_text(percent: f64) -> String {
-    t(format!("%{percent:.0}"), format!("{percent:.0}%"))
+    fill(t("%{}", "{}%"), &[&format!("{percent:.0}")])
 }
 
 pub fn battery_text(battery: Battery) -> String {
@@ -1521,7 +1521,7 @@ pub fn battery_text(battery: Battery) -> String {
         .percent
         .map_or_else(|| t("okunamadı", "unknown").to_owned(), percent_text);
     if battery.charging {
-        format!("{level} ({})", t("şarj oluyor", "charging"))
+        fill(t("{} (şarj oluyor)", "{} (charging)"), &[&level])
     } else {
         level
     }

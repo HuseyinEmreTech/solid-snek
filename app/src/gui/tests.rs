@@ -162,9 +162,9 @@ fn opening_the_window_sends_no_command() {
 #[test]
 fn a_tile_applies_its_effect_at_once_with_the_current_color() {
     let mut bench = Bench::new(with(vec![blackwidow()]));
-    bench.click("Nefes");
+    bench.click(t("Nefes", "Breathing"));
     assert_eq!(bench.sent(), [effect("KB1", Effect::BreathSingle, blue())]);
-    bench.click("İki renk");
+    bench.click(t("İki renk", "Two colors"));
     assert_eq!(bench.sent(), [effect("KB1", Effect::BreathDual, blue())]);
 }
 
@@ -182,7 +182,7 @@ fn a_swatch_changes_the_color_of_the_current_effect() {
 #[test]
 fn per_key_mode_paints_only_the_clicked_key() {
     let mut bench = Bench::new(with(vec![blackwidow()]));
-    bench.click("Tuş tuş");
+    bench.click(t("Tuş tuş", "Per key"));
     let before = KeyColors::rainbow((8, 23));
     match bench.sent().as_slice() {
         [Command::Keys { colors, .. }] => assert_eq!(colors.rows, before.rows),
@@ -209,9 +209,14 @@ fn choosing_an_effect_leaves_per_key_mode() {
     let mut bench = Bench::new(with(vec![device]));
     // Daemon tuş renklerini unutur, açılışta geri gönderilir.
     assert!(matches!(bench.sent().as_slice(), [Command::Keys { .. }]));
-    bench.click("Dalga");
+    bench.click(t("Dalga", "Wave"));
     assert_eq!(bench.sent(), [effect("KB1", Effect::Wave, blue())]);
-    assert!(bench.harness.query_by_label("Hepsini boya").is_none());
+    assert!(
+        bench
+            .harness
+            .query_by_label(t("Hepsini boya", "Paint all"))
+            .is_none()
+    );
 }
 
 /// Oynatılan son sahne; ışık cihazların kendi efektine bırakıldıysa geri veren komutlar.
@@ -228,7 +233,7 @@ fn synced_devices_play_one_light_until_a_still_one_is_chosen() {
     assert!(last_show(&bench).is_none());
     bench.harness.get_by_label("BlackWidow V4 + Cobra Pro");
 
-    bench.click("Sekme");
+    bench.click(t("Sekme", "Bounce"));
     let desk = |bounce| {
         let mut desk = Desk::default();
         desk.bounce = bounce;
@@ -241,7 +246,7 @@ fn synced_devices_play_one_light_until_a_still_one_is_chosen() {
     let scene = last_show(&bench).unwrap().unwrap();
     assert!(scene.bounces());
 
-    bench.click("Dalga");
+    bench.click(t("Dalga", "Wave"));
     assert_eq!(
         bench.sent(),
         [desk(false), effect("KB1", Effect::Wave, blue())]
@@ -250,7 +255,7 @@ fn synced_devices_play_one_light_until_a_still_one_is_chosen() {
     assert!(!scene.bounces() && scene.needs_frames());
 
     // Son kare cihazlarda donup kalmaz.
-    bench.click("Kapalı");
+    bench.click(t("Kapalı", "Off"));
     bench.sent();
     let off = |serial| effect(serial, Effect::None, blue());
     assert_eq!(last_show(&bench), Some(Err(vec![off("PM1"), off("KB1")])));
@@ -263,7 +268,7 @@ fn synced_brightness_reaches_every_light_of_the_mouse() {
     let mut mouse = cobra();
     mouse.zones[1].brightness = Some(0.0);
     let mut bench = Bench::new(with(vec![keyboard, mouse]));
-    bench.click("Işığı aç");
+    bench.click(t("Işığı aç", "Turn on"));
     let full = |serial: &str, zone| Command::Brightness {
         serial: serial.into(),
         zone,
@@ -297,14 +302,22 @@ fn moving_a_device_changes_the_light_that_is_playing() {
     keyboard.zones[0].current = Some(Effect::Wave);
     let mut bench = Bench::new(with(vec![keyboard, cobra()]));
     let before = last_show(&bench).unwrap().unwrap();
-    let start = bench.harness.get_by_label("Farenin yeri").rect().center();
+    let start = bench
+        .harness
+        .get_by_label(t("Farenin yeri", "Mouse position"))
+        .rect()
+        .center();
     bench.harness.drag_at(start);
     bench.harness.run();
     bench.harness.hover_at(start + vec2(40.0, 60.0));
     bench.harness.run();
     let after = last_show(&bench).unwrap().unwrap();
     assert_ne!(before, after);
-    let end = bench.harness.get_by_label("Farenin yeri").rect().center();
+    let end = bench
+        .harness
+        .get_by_label(t("Farenin yeri", "Mouse position"))
+        .rect()
+        .center();
     assert!(end.x > start.x + 20.0 && end.y > start.y + 40.0, "{end:?}");
 }
 
@@ -312,15 +325,17 @@ fn moving_a_device_changes_the_light_that_is_playing() {
 fn zooming_out_shrinks_the_devices_and_is_remembered() {
     let mut bench = Bench::new(with(vec![blackwidow(), cobra()]));
     let width = |bench: &Bench| {
-        let mouse = bench.harness.get_by_label("Farenin yeri");
+        let mouse = bench
+            .harness
+            .get_by_label(t("Farenin yeri", "Mouse position"));
         mouse.rect().width()
     };
     let near = width(&bench);
-    bench.click("Uzaklaştır");
+    bench.click(t("Uzaklaştır", "Zoom out"));
     assert!(width(&bench) < near * 0.9);
     let far = Desk::default().farther().unwrap();
     assert_eq!(bench.sent(), [Command::SaveDesk(far)]);
-    bench.click("Yakınlaştır");
+    bench.click(t("Yakınlaştır", "Zoom in"));
     assert_eq!(width(&bench), near);
 }
 
@@ -333,34 +348,39 @@ fn devices_keep_their_own_light_when_sync_is_off() {
         sync_effects: false,
     }));
     assert!(last_show(&bench).is_none());
-    assert!(bench.harness.query_by_label("Farenin yeri").is_none());
-    assert!(bench.harness.query_by_label("Sekme").is_none());
+    assert!(
+        bench
+            .harness
+            .query_by_label(t("Farenin yeri", "Mouse position"))
+            .is_none()
+    );
+    assert!(bench.harness.query_by_label(t("Sekme", "Bounce")).is_none());
 }
 
 #[test]
 fn a_stale_snapshot_does_not_undo_a_click() {
     let mut bench = Bench::new(with(vec![blackwidow()]));
-    bench.click("Dalga");
+    bench.click(t("Dalga", "Wave"));
     // Komut bitmeden gelen yenileme hâlâ eski efekti taşır.
     bench
         .updates
         .send(update(with(vec![blackwidow()]), 0))
         .unwrap();
     bench.harness.run();
-    bench.harness.get_by_label("Sağa");
+    bench.harness.get_by_label(t("Sağa", "Right"));
     // Komut bitince cihazın gerçek durumu gösterilir.
     bench
         .updates
         .send(update(with(vec![blackwidow()]), 1))
         .unwrap();
     bench.harness.run();
-    assert!(bench.harness.query_by_label("Sağa").is_none());
+    assert!(bench.harness.query_by_label(t("Sağa", "Right")).is_none());
 }
 
 #[test]
 fn a_state_that_arrives_during_a_press_is_asked_for_again() {
     let mut bench = Bench::new(with(vec![blackwidow()]));
-    bench.click("Dalga");
+    bench.click(t("Dalga", "Wave"));
     bench.sent();
     // Komutun sonucu, fare boş bir yerde basılıyken gelir.
     bench.harness.drag_at(egui::pos2(600.0, 80.0));
@@ -392,8 +412,8 @@ fn only_a_newer_value_of_the_same_setting_replaces_a_waiting_command() {
 #[test]
 fn zones_of_a_mouse_are_set_separately() {
     let mut bench = Bench::new(with(vec![cobra()]));
-    bench.click("Logo");
-    bench.click("Spektrum");
+    bench.click(t("Logo", "Logo"));
+    bench.click(t("Spektrum", "Spectrum"));
     assert_eq!(
         bench.sent(),
         [Command::Effect {
@@ -410,7 +430,7 @@ fn zero_brightness_offers_to_turn_the_light_on() {
     let mut device = cobra();
     device.zones[0].brightness = Some(0.0);
     let mut bench = Bench::new(with(vec![device]));
-    bench.click("Işığı aç");
+    bench.click(t("Işığı aç", "Turn on"));
     assert_eq!(
         bench.sent(),
         [Command::Brightness {
@@ -424,8 +444,8 @@ fn zero_brightness_offers_to_turn_the_light_on() {
 #[test]
 fn removing_the_last_stage_selects_the_one_before_it() {
     let mut bench = Bench::new(with(vec![cobra()]));
-    bench.click("Performans");
-    bench.click("Seçiliyi sil");
+    bench.click(t("Performans", "Performance"));
+    bench.click(t("Seçiliyi sil", "Remove selected"));
     assert_eq!(
         bench.sent(),
         [Command::Setting {
@@ -441,7 +461,7 @@ fn removing_the_last_stage_selects_the_one_before_it() {
 #[test]
 fn a_missing_daemon_can_be_started() {
     let mut bench = Bench::new(Err(Trouble::NoDaemon));
-    bench.click("Başlat");
+    bench.click(t("Başlat", "Start"));
     assert_eq!(bench.sent(), [Command::StartDaemon]);
 }
 
@@ -452,26 +472,30 @@ fn a_failed_command_is_shown() {
     failed.error = Some("cihaz yanıt vermedi".into());
     bench.updates.send(failed).unwrap();
     bench.harness.run();
-    bench
-        .harness
-        .get_by_label("Uygulanamadı: cihaz yanıt vermedi");
+    bench.harness.get_by_label(&format!(
+        "{}: cihaz yanıt vermedi",
+        t("Uygulanamadı", "Not applied")
+    ));
 }
 
 #[test]
 fn no_device_explains_what_to_check() {
     let mut bench = Bench::new(with(Vec::new()));
-    bench.click("Yeniden ara");
+    bench.click(t("Yeniden ara", "Search again"));
     assert_eq!(bench.sent(), [Command::Refresh]);
 }
 
 #[test]
 fn pairing_error_is_shown_and_can_be_retried() {
     let mut bench = Bench::new(with(vec![cobra()]));
-    bench.click("Nari, Kulaklığı eşleştir");
+    bench.click(&format!(
+        "Nari, {}",
+        t("Kulaklığı eşleştir", "Pair the headset")
+    ));
     bench.harness.state_mut().pairing = Pairing::Finished(Err("alıcı yok".into()));
     bench.harness.run();
     bench.harness.get_by_label("alıcı yok");
-    bench.harness.get_by_label("Eşleştir");
+    bench.harness.get_by_label(t("Eşleştir", "Pair"));
 }
 
 #[test]
@@ -480,16 +504,23 @@ fn battery_text_reports_unreadable_level() {
         percent: None,
         charging: false,
     };
-    assert_eq!(battery_text(battery), "okunamadı");
+    assert_eq!(battery_text(battery), t("okunamadı", "unknown"));
 }
 
 /// Görünümü elle kontrol etmek için: `cargo test screenshots -- --ignored`
-/// İngilizcesi için başına `SNEK_TEST_ENGLISH=1` eklenir.
+/// Başka dil için başına `SNEK_TEST_LANG=ar` (ya da `hi`, `bn`, `zh`, `ru` …) eklenir.
 #[test]
 #[ignore = "GPU gerektirir, .impeccable/review altına yazar"]
 fn screenshots() {
-    let dir = std::path::Path::new(t(".impeccable/review", ".impeccable/review/en"));
-    std::fs::create_dir_all(dir).unwrap();
+    let code = std::env::var("SNEK_TEST_LANG").unwrap_or_else(|_| {
+        if std::env::var_os("SNEK_TEST_ENGLISH").is_some() {
+            "en".into()
+        } else {
+            "tr".into()
+        }
+    });
+    let dir = std::path::Path::new(".impeccable/review").join(code);
+    std::fs::create_dir_all(&dir).unwrap();
     let shot = |bench: &mut Bench, name: &str| {
         bench.harness.run();
         let image = bench.harness.render().unwrap();
@@ -522,7 +553,10 @@ fn screenshots() {
     shot(&mut bench, "mouse-light");
     bench.click(t("Performans", "Performance"));
     shot(&mut bench, "mouse-performance");
-    bench.click(t("Nari, Kulaklığı eşleştir", "Nari, Pair the headset"));
+    bench.click(&format!(
+        "Nari, {}",
+        t("Kulaklığı eşleştir", "Pair the headset")
+    ));
     shot(&mut bench, "pairing");
 
     let mut dark = cobra();
