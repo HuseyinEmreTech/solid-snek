@@ -6,7 +6,6 @@ mod widgets;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
@@ -30,6 +29,9 @@ use widgets::{
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const FRAME: Duration = Duration::from_millis(33);
+/// Pencere kapanırken arka plan sürecinin ışığı devralması için tanınan süre.
+// shortcut: sabit süre; uyuyan fareyle devralma ~2 sn sürüyor, daha yavaş cihazda ışık kısa süre donar.
+const HANDOVER: Duration = Duration::from_secs(4);
 const MARGIN: i8 = 40;
 const TILE_GAP: f32 = 10.0;
 const TILE_WIDTH: std::ops::RangeInclusive<f32> = 68.0..=132.0;
@@ -72,8 +74,10 @@ pub fn run(preferences: Preferences) -> Result<()> {
     {
         eprintln!("{error:#}");
     }
-    let window = tray::claim_window();
-    eframe::run_native(
+    let window = zbus::blocking::Connection::session().ok();
+    let (stream, shows) = channel();
+    let streamer = std::thread::spawn(move || desk::play(&shows));
+    let result = eframe::run_native(
         "Solid Snek",
         options,
         Box::new(move |cc| {
@@ -81,8 +85,6 @@ pub fn run(preferences: Preferences) -> Result<()> {
             let (update_tx, update_rx) = channel();
             let ctx = cc.egui_ctx.clone();
             std::thread::spawn(move || worker(&command_rx, &update_tx, &ctx));
-            let (stream, shows) = channel();
-            let streamer = std::thread::spawn(move || desk::play(&shows));
             let motion = Client::connect().map_or(true, |client| client.animations_enabled());
             let mut app = App::new(
                 &cc.egui_ctx,
@@ -93,7 +95,6 @@ pub fn run(preferences: Preferences) -> Result<()> {
                 preferences,
             );
             app.desk = Desk::load();
-            app.streamer = Some(streamer);
             app.window = window;
             Ok(Box::new(app))
         }),
@@ -103,7 +104,13 @@ pub fn run(preferences: Preferences) -> Result<()> {
             "{}: {error}",
             t("pencere açılamadı", "could not open window")
         )
-    })
+    });
+    // Son ışık komutları cihaza ulaşsın; servis yanıt vermiyorsa sonsuza dek beklenmez.
+    let start = Instant::now();
+    while !streamer.is_finished() && start.elapsed() < HANDOVER + Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    result
 }
 
 fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Context) {
@@ -273,8 +280,7 @@ struct App {
     stream: Sender<Show>,
     /// Cihazlarda şu an oynayan ortak ışık.
     playing: Option<Scene>,
-    streamer: Option<JoinHandle<()>>,
-    /// Pencere açıkken bu süreçte tutulan D-Bus bağlantısı.
+    /// Arka plan sürecine pencerenin açık olduğunu bildiren D-Bus bağlantısı.
     window: Option<zbus::blocking::Connection>,
 }
 
@@ -314,13 +320,18 @@ impl App {
             grab: egui::Vec2::ZERO,
             stream,
             playing: None,
-            streamer: None,
             window: None,
         }
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
         for update in self.updates.try_iter() {
+            // Işığı ancak cihazlar okununca devralabilir; o ana kadar arka plan süreci sürdürür.
+            if self.state.is_none()
+                && let Some(window) = &self.window
+            {
+                tray::claim_window(window);
+            }
             self.waiting = self.waiting.saturating_sub(update.commands);
             self.headset = update.headset;
             self.host = update.host;
@@ -507,7 +518,7 @@ impl eframe::App for App {
             let background = self.preferences.background
                 && self.window.as_ref().is_some_and(tray::background_running);
             let show = if background {
-                Show::Stop
+                Show::Linger(HANDOVER)
             } else {
                 let commands = match (&self.playing, &self.state) {
                     (Some(scene), Some(Ok(snapshot))) => desk::own_effects(scene, snapshot),
@@ -519,14 +530,7 @@ impl eframe::App for App {
             self.playing = None;
         }
         self.stream = channel().0;
-        let Some(streamer) = self.streamer.take() else {
-            return;
-        };
-        // Servis yanıt vermiyorsa pencere kapanmayı sonsuza dek beklemez.
-        let start = Instant::now();
-        while !streamer.is_finished() && start.elapsed() < Duration::from_secs(2) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        self.window = None;
     }
 }
 

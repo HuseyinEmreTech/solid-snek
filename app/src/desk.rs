@@ -24,8 +24,10 @@ const KEYBOARD: Vec2 = vec2(24.5, 7.5);
 const MOUSE: Vec2 = vec2(4.1, 6.85);
 const MOUSE_LENGTH: f32 = 6.3;
 const FRAME: Duration = Duration::from_millis(33);
-/// Yanıt vermeyen (örneğin uyuyan) cihaz bu süre boyunca yeniden denenmez.
+/// Yanıt vermeyen (örneğin uyuyan) cihaz bu süre boyunca yeniden denenmez. Her deneme öteki
+/// cihazın ışığını da yarım saniye durdurduğu için aralık başarısızlıkta ikiye katlanır.
 const RETRY: Duration = Duration::from_secs(2);
+const LONGEST_RETRY: Duration = Duration::from_secs(16);
 
 /// Işıkların faredeki yeri, donanımdaki sırayla: logo, tekerlek, sonra alt şerit.
 /// shortcut: alt şeridin sol önden arkaya, oradan sağ öne gittiği Basilisk V3'ten alındı;
@@ -344,6 +346,8 @@ pub enum Show {
     Play { scene: Box<Scene> },
     /// Kareleri kes; cihazlara dokunma.
     Stop,
+    /// Kanal kapansa da bu süre kadar oynat; arka plan süreci o sırada devralır.
+    Linger(Duration),
     /// Dur ve cihazların kendi efektlerini geri ver.
     Rest(Vec<Command>),
 }
@@ -393,6 +397,7 @@ struct Lane {
     /// Uygulama komutu kablosuz farede kare hızını yarıya indirir; orada her kareyle gitmez.
     always_apply: bool,
     retry_at: Instant,
+    retry: Duration,
     sent: u32,
 }
 
@@ -401,6 +406,7 @@ impl Lane {
         Self {
             always_apply,
             retry_at: Instant::now(),
+            retry: RETRY,
             sent: 0,
         }
     }
@@ -412,9 +418,16 @@ impl Lane {
         // Efekt yeni değişmişken ve arada bir (cihaz uyanmış olabilir) yine de gönderilir.
         let apply = self.always_apply || self.sent < 20 || self.sent.is_multiple_of(40);
         match client.frame(serial, rows, apply) {
-            Ok(()) => self.sent = self.sent.wrapping_add(1),
+            // Uyuyan cihaz uygulama komutu olmayan kareyi kabul eder; uyanık sayılmaz.
+            Ok(()) => {
+                self.sent = self.sent.wrapping_add(1);
+                if apply {
+                    self.retry = RETRY;
+                }
+            }
             Err(_) => {
-                self.retry_at = Instant::now() + RETRY;
+                self.retry_at = Instant::now() + self.retry;
+                self.retry = (self.retry * 2).min(LONGEST_RETRY);
                 self.sent = 0;
             }
         }
@@ -427,12 +440,18 @@ pub fn play(shows: &Receiver<Show>) {
         return;
     };
     let mut playing: Option<Frames> = None;
+    let mut until: Option<Instant> = None;
     let mut lanes = [Lane::new(true), Lane::new(false)];
     loop {
         let next = if playing.is_some() {
             match shows.try_recv() {
                 Ok(show) => Some(show),
                 Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected)
+                    if until.is_some_and(|end| Instant::now() < end) =>
+                {
+                    None
+                }
                 Err(TryRecvError::Disconnected) => return,
             }
         } else {
@@ -448,6 +467,7 @@ pub fn play(shows: &Receiver<Show>) {
                     lanes = [Lane::new(true), Lane::new(false)];
                 }
                 Show::Stop => playing = None,
+                Show::Linger(time) => until = Some(Instant::now() + time),
                 Show::Rest(commands) => {
                     playing = None;
                     for command in commands {

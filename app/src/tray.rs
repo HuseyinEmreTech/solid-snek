@@ -512,11 +512,9 @@ pub fn start_background() -> Result<()> {
     ))
 }
 
-/// Pencerenin açık olduğunu bildiren D-Bus adını alır; pencere bu bağlantıyı yaşatır.
-pub fn claim_window() -> Option<Connection> {
-    let connection = Connection::session().ok()?;
-    claim(&connection, WINDOW_BUS).ok()?;
-    Some(connection)
+/// Pencerenin açık olduğunu bildirir; bağlantı kapanınca bildirim de kalkar.
+pub fn claim_window(connection: &Connection) {
+    claim(connection, WINDOW_BUS).ok();
 }
 
 /// Arka plan sürecinin çalışıp çalışmadığı.

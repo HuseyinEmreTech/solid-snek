@@ -253,7 +253,7 @@ fn choosing_an_effect_leaves_per_key_mode() {
 fn last_show(bench: &Bench) -> Option<Result<Scene, Vec<Command>>> {
     bench.shows.try_iter().last().map(|show| match show {
         Show::Play { scene } => Ok(*scene),
-        Show::Stop => Err(Vec::new()),
+        Show::Stop | Show::Linger(_) => Err(Vec::new()),
         Show::Rest(commands) => Err(commands),
     })
 }
