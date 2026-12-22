@@ -1,6 +1,9 @@
 [package]
 name = "solid-snek"
 version = "0.1.0"
+description = "Razer lights, battery, DPI and keys on Linux"
+license = "GPL-2.0-or-later"
+repository = "https://github.com/HuseyinEmreTech/solid-snek"
 edition = "2024"
 
 [dependencies]

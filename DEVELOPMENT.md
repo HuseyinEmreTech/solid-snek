@@ -19,7 +19,7 @@ Basic steps though, are:
 <br>e.g. `Bus 003 Device 012: ID 1532:0c05 Razer USA, Ltd Razer Strider Chroma`
 <br> **VID (vendor ID):** 1532
 <br> **PID (product ID):** 0c05
-2. Open **README.md** and append the new device, *ordered by type and by VID:PID*
+2. Open **OPENRAZER.md** and append the new device, *ordered by type and by VID:PID*
 3. Go to `daemon/openrazer_daemon/hardware/[device_type].py`
 <br> `[device_type]`: file according to your device type, and create the device class. Use other devices as referece. In addition, **search for the device's specs before that**, e.g. Matrix of LEDs, images from official Razer site, methods etc, to configure the device properly.
 4.  Go to: `driver/razer[device_type]_driver.h` to define a constant that points to the device's PID as **0x[PID]**

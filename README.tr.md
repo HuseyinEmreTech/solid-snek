@@ -1,0 +1,73 @@
+<p align="center"><img src="app/assets/solid-snek.svg" width="128" alt=""></p>
+
+<h1 align="center">Solid Snek</h1>
+
+<p align="center">Razer ışığı, pili, DPI'ı ve tuşları için tek Linux uygulaması.<br>Hesap yok, bulut yok.</p>
+
+<p align="center"><a href="README.md">English</a> · <b>Türkçe</b></p>
+
+![Yan yana duran klavye ve farenin üzerinden geçen tek bir gökkuşağı dalgası](app/assets/screenshots/desk-wave.png)
+
+> **Erken sürüm.** BlackWidow V4, Cobra Pro ve Nari Essential ile, GNOME kullanan Fedora'da denendi. Henüz hazır paketi yok, kaynak koddan kurulur.
+
+## Neler yapar?
+
+- **Cihazlar arasında akan ışık.** Klavyeyi ve fareyi masandaki yerlerine sürükle, ışık birinden ötekine geçsin.
+- **Önce ekranda gör.** Ekranda kendi klavyen, alacağı renklerle görünür.
+- **Tuş tuş renk.** Tuşları fırçayla boya.
+- **Fare ve klavye ayarları.** DPI kademeleri, tepki hızı, uyku süresi, düşük pil uyarısı ve oyun modu.
+- **Tepside pil.** Hangi cihazların görüneceğini sen seçersin.
+- **Nari kulaklıklar.** Pil durumu ve USB alıcısıyla eşleştirme.
+- **Tuş değiştirme ve makro.** Şimdilik komut satırından: `solid-snek remap --help`.
+- **On bir dil.** Türkçe, İngilizce, Çince, Hintçe, İspanyolca, Arapça, Fransızca, Bengalce, Portekizce, Rusça ve Endonezce. Çevirilerin hepsini ana dili olan biri henüz denetlemedi, düzeltmeler memnuniyetle alınır.
+
+| Tuş tuş renk | Fare ayarları |
+|---|---|
+| ![Tek tek tuşları boyama](app/assets/screenshots/keyboard-per-key.png) | ![DPI kademeleri, tepki hızı ve uyku süresi](app/assets/screenshots/mouse-performance.png) |
+
+## Kurulum
+
+Solid Snek, **bu** depodaki sürücü ve servisle çalışır. Dağıtımının OpenRazer paketleri başka bir servis adı kullanır ve uygulamayla çalışmaz, önce onları kaldır.
+
+DKMS, çekirdeğinin başlık dosyaları, güncel kararlı [Rust](https://rustup.rs) ve şu Python 3 paketleri gerekir: setuptools, dbus, gobject, pyudev, daemonize, setproctitle, numpy. Fedora'da:
+
+```sh
+sudo dnf install dkms kernel-devel python3-setuptools python3-dbus python3-gobject python3-pyudev python3-daemonize python3-setproctitle python3-numpy
+```
+
+Sonra:
+
+```sh
+git clone https://github.com/HuseyinEmreTech/solid-snek
+cd solid-snek
+
+# Sürücü; DKMS her çekirdek güncellemesinde yeniden derler
+sudo make setup_dkms udev_install
+sudo dkms install openrazer-driver/3.12.1
+
+# Cihazlarla konuşan servis
+sudo make daemon_install python_library_install
+sudo groupadd -f plugdev
+sudo gpasswd -a "$USER" plugdev
+
+# Uygulama, yalnızca senin kullanıcına
+./app/install.sh
+```
+
+Bilgisayarı yeniden başlat ve uygulama menüsünden **Solid Snek**'i aç.
+
+GNOME'da tepsi simgesi için AppIndicator eklentisi gerekir. Ayarlar sayfası kurmayı önerir.
+
+## Cihazlar
+
+Işık, DPI ve pil OpenRazer sürücüsüyle çalışır. Sürücü [çok sayıda Razer cihazını](OPENRAZER.md#device-support) tanır, ama bu uygulamayla yalnızca yukarıdaki üç cihaz denendi. Cihazlar arasında akan ışık için, ışıkları tek tek yönetilebilen bir klavye ve fare gerekir.
+
+## OpenRazer üzerine kurulu
+
+Sürücü, servis ve cihaz listesi [OpenRazer](https://github.com/openrazer/openrazer) projesinden gelir, bu depo da onun bir çatalıdır. Solid Snek işine yarıyorsa lütfen onları da destekle. Özgün README dosyaları [OPENRAZER.md](OPENRAZER.md) içinde duruyor.
+
+## Lisans
+
+GPL-2.0-or-later. `app/assets/fonts` içindeki yazı tipleri SIL Open Font License ile dağıtılır.
+
+Solid Snek bağımsız bir yazılımdır. Razer Inc. ile bağlantısı yoktur ve onun tarafından desteklenmez.

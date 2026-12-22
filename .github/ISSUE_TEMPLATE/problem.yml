@@ -1,0 +1,30 @@
+name: Problem
+description: Something in Solid Snek does not work as expected
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      description: Run `lsusb | grep 1532` in a terminal.
+      placeholder: "1532:0287 Razer BlackWidow V4"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, desktop and kernel
+      placeholder: "Fedora 45, GNOME 51, kernel 7.3.10"
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Service log
+      description: Run `journalctl --user -b -u openrazer-daemon`. Remove your device serial numbers before posting.
+      render: text

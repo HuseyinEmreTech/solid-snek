@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """
 Checks other files in the repository are consistent.
-- Ensure PID is documented in README for end users.
+- Ensure PID is documented in OPENRAZER.md for end users.
 - Ensure PID is added for udev rules so permissions work.
 """
 import os
@@ -12,7 +12,7 @@ devmgr = openrazer.client.DeviceManager()
 passed = True
 
 # Files containing PIDs
-with open(f"{repo_root}/README.md") as f:
+with open(f"{repo_root}/OPENRAZER.md") as f:
     README = f.readlines()
 
 with open(f"{repo_root}/install_files/udev/99-razer.rules") as f:
@@ -26,7 +26,7 @@ for device in devmgr.devices:
 
     for line in README:
         if pid_upper != pid_lower and line.find(pid_lower) > 0:
-            print(f"Warning: Found lowercase pid {pid_lower} in README.md, should be uppercase!")
+            print(f"Warning: Found lowercase pid {pid_lower} in OPENRAZER.md, should be uppercase!")
         if line.find(pid_upper) > 0:
             found_readme = True
             break
@@ -39,7 +39,7 @@ for device in devmgr.devices:
             break
 
     if not found_readme:
-        print(f"\nMissing from README: {device.name} ({pid_upper})")
+        print(f"\nMissing from OPENRAZER.md: {device.name} ({pid_upper})")
         passed = False
 
     if not found_udev:
