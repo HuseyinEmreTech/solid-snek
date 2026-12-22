@@ -24,6 +24,14 @@ const POWER: &str = "razer.device.power";
 const DPI: &str = "razer.device.dpi";
 const CHROMA: &str = "razer.device.lighting.chroma";
 const GAME_MODE: &str = "razer.device.led.gamemode";
+const MACRO_MODE: &str = "razer.device.led.macromode";
+const KEY_OPTIMIZATION: &str = "razer.device.misc.keyswitchoptimization";
+const SCROLL: &str = "razer.device.scroll";
+const CHANNEL: &str = "razer.device.lighting.channel";
+const LIGHTING_POWER: &str = "razer.device.lighting.power";
+const PROFILE_LED: &str = "razer.device.lighting.profile_led";
+const BW2013: &str = "razer.device.lighting.bw2013";
+const MUG: &str = "razer.device.misc.mug";
 const MIN_DPI: u16 = 100;
 /// Sürücü bu sınırların dışını sessizce kırpar.
 pub const IDLE_MINUTES: RangeInclusive<u16> = 1..=15;
@@ -31,6 +39,20 @@ pub const LOW_BATTERY_PERCENT: RangeInclusive<u8> = 5..=25;
 pub const MAX_DPI_STAGES: usize = 5;
 /// Tuş adresleri donanımda doğrulanmış klavyeler; başkasında tuş tuş renk önerilmez.
 const PER_KEY_KEYBOARDS: [&str; 1] = ["Razer BlackWidow V4"];
+/// HyperPolling alıcısıyla eşleşebilen fareler ve ürün kimlikleri. Donanım yazılımı
+/// PID'yi bayt dizisi olarak alır; listede olmayan değer gönderilmez.
+pub const HYPER_POLLING_MICE: &[(u16, &str)] = &[
+    (0x00A6, "Razer Viper V2 Pro"),
+    (0x00AB, "Razer Basilisk V3 Pro"),
+    (0x00B7, "Razer DeathAdder V3 Pro"),
+    (0x00BF, "Razer DeathAdder V4 Pro"),
+    (0x00C1, "Razer Viper V3 Pro"),
+    (0x00C3, "Razer DeathAdder V3 Pro (Alt)"),
+    (0x00CD, "Razer Basilisk V3 Pro 35K"),
+    (0x00D7, "Razer Basilisk V3 Pro 35K Phantom Green Edition"),
+    (0x00DF, "Razer Viper V3 Pro SE"),
+    (0x00E6, "Razer Viper V4 Pro"),
+];
 /// Daemon'ın dalgacık karesi arası, saniye; resmi istemciyle aynı.
 const RIPPLE_INTERVAL: f64 = 0.05;
 
@@ -64,16 +86,22 @@ pub enum Zone {
     Backlight,
     Left,
     Right,
+    Charging,
+    FastCharging,
+    FullyCharged,
 }
 
 impl Zone {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Main,
         Self::Logo,
         Self::Scroll,
         Self::Backlight,
         Self::Left,
         Self::Right,
+        Self::Charging,
+        Self::FastCharging,
+        Self::FullyCharged,
     ];
 
     pub fn label(self) -> &'static str {
@@ -84,6 +112,9 @@ impl Zone {
             Self::Backlight => t("Arka ışık", "Backlight"),
             Self::Left => t("Sol", "Left"),
             Self::Right => t("Sağ", "Right"),
+            Self::Charging => t("Şarj oluyor", "Charging"),
+            Self::FastCharging => t("Hızlı şarj", "Fast charging"),
+            Self::FullyCharged => t("Şarj doldu", "Fully charged"),
         }
     }
 
@@ -96,6 +127,9 @@ impl Zone {
             Self::Backlight => "Backlight",
             Self::Left => "Left",
             Self::Right => "Right",
+            Self::Charging => "Charging",
+            Self::FastCharging => "FastCharging",
+            Self::FullyCharged => "FullyCharged",
         }
     }
 
@@ -107,7 +141,18 @@ impl Zone {
             Self::Backlight => "razer.device.lighting.backlight",
             Self::Left => "razer.device.lighting.left",
             Self::Right => "razer.device.lighting.right",
+            Self::Charging => "razer.device.lighting.charging",
+            Self::FastCharging => "razer.device.lighting.fast_charging",
+            Self::FullyCharged => "razer.device.lighting.fully_charged",
         }
+    }
+
+    /// Şarj durumunu gösteren bölgeler eşitlemeye yazılmaz.
+    pub fn shows_charge(self) -> bool {
+        matches!(
+            self,
+            Self::Charging | Self::FastCharging | Self::FullyCharged
+        )
     }
 
     fn brightness_interface(self) -> &'static str {
@@ -128,16 +173,21 @@ pub enum Effect {
     Reactive,
     BreathSingle,
     BreathDual,
+    BreathTriple,
     BreathRandom,
+    BreathMono,
     Starlight,
     StarlightSingle,
     StarlightDual,
     Ripple,
     RippleRandom,
+    Blinking,
+    On,
+    Pulsate,
 }
 
 impl Effect {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 19] = [
         Self::None,
         Self::Static,
         Self::Spectrum,
@@ -146,12 +196,17 @@ impl Effect {
         Self::Reactive,
         Self::BreathSingle,
         Self::BreathDual,
+        Self::BreathTriple,
         Self::BreathRandom,
+        Self::BreathMono,
         Self::Starlight,
         Self::StarlightSingle,
         Self::StarlightDual,
         Self::Ripple,
         Self::RippleRandom,
+        Self::Blinking,
+        Self::On,
+        Self::Pulsate,
     ];
 
     pub fn color_count(self) -> usize {
@@ -160,15 +215,20 @@ impl Effect {
             | Self::Reactive
             | Self::BreathSingle
             | Self::StarlightSingle
-            | Self::Ripple => 1,
+            | Self::Ripple
+            | Self::Blinking => 1,
             Self::BreathDual | Self::StarlightDual => 2,
+            Self::BreathTriple => 3,
             Self::None
             | Self::Spectrum
             | Self::Wave
             | Self::Wheel
             | Self::BreathRandom
+            | Self::BreathMono
             | Self::Starlight
-            | Self::RippleRandom => 0,
+            | Self::RippleRandom
+            | Self::On
+            | Self::Pulsate => 0,
         }
     }
 
@@ -183,7 +243,7 @@ impl Effect {
         matches!(self, Self::Wave | Self::Wheel)
     }
 
-    /// Daemon'ın kaydettiği ad. Bu uygulamanın sunmadığı efektlerde (`blinking` gibi) boştur.
+    /// Daemon'ın kaydettiği ad.
     fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "none" => Self::None,
@@ -194,12 +254,17 @@ impl Effect {
             "reactive" => Self::Reactive,
             "breathSingle" => Self::BreathSingle,
             "breathDual" => Self::BreathDual,
+            "breathTriple" => Self::BreathTriple,
             "breathRandom" => Self::BreathRandom,
+            "breathMono" => Self::BreathMono,
             "starlightRandom" => Self::Starlight,
             "starlightSingle" => Self::StarlightSingle,
             "starlightDual" => Self::StarlightDual,
             "ripple" => Self::Ripple,
             "rippleRandomColour" => Self::RippleRandom,
+            "blinking" => Self::Blinking,
+            "on" => Self::On,
+            "pulsate" => Self::Pulsate,
             _ => return None,
         })
     }
@@ -219,11 +284,15 @@ impl Effect {
     fn interface(self, zone: Zone) -> &'static str {
         match self {
             Self::Ripple | Self::RippleRandom => "razer.device.lighting.custom",
+            Self::Pulsate => BW2013,
             _ => zone.effect_interface(),
         }
     }
 
     fn method(self, zone: Zone) -> String {
+        if self == Self::Pulsate {
+            return "setPulsate".to_owned();
+        }
         let suffix = match self {
             Self::None => "None",
             Self::Static => "Static",
@@ -233,12 +302,17 @@ impl Effect {
             Self::Reactive => "Reactive",
             Self::BreathSingle => "BreathSingle",
             Self::BreathDual => "BreathDual",
+            Self::BreathTriple => "BreathTriple",
             Self::BreathRandom => "BreathRandom",
+            Self::BreathMono => "BreathMono",
             Self::Starlight => "StarlightRandom",
             Self::StarlightSingle => "StarlightSingle",
             Self::StarlightDual => "StarlightDual",
             Self::Ripple => "Ripple",
             Self::RippleRandom => "RippleRandomColour",
+            Self::Blinking => "Blinking",
+            Self::On => "On",
+            Self::Pulsate => unreachable!(),
         };
         format!("set{}{suffix}", zone.infix())
     }
@@ -248,6 +322,7 @@ impl Effect {
 pub struct EffectArgs {
     pub color: Rgb,
     pub color2: Rgb,
+    pub color3: Rgb,
     /// 1 (kısa) ile 4 (uzun) arası.
     pub speed: u8,
     /// 1 veya 2.
@@ -259,6 +334,7 @@ impl Default for EffectArgs {
         Self {
             color: Rgb([0x44, 0xD6, 0x2C]),
             color2: Rgb([0x00, 0x66, 0xFF]),
+            color3: Rgb([0xFF, 0x5A, 0x00]),
             speed: 2,
             direction: 1,
         }
@@ -307,6 +383,74 @@ pub struct DpiStages {
 }
 
 /// Her biri yalnızca cihaz destekliyor ve şu an okunabiliyorsa doludur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileLed {
+    Red,
+    Green,
+    Blue,
+}
+
+impl ProfileLed {
+    pub const ALL: [Self; 3] = [Self::Red, Self::Green, Self::Blue];
+
+    fn method(self) -> &'static str {
+        match self {
+            Self::Red => "Red",
+            Self::Green => "Green",
+            Self::Blue => "Blue",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileLeds {
+    pub red: Option<bool>,
+    pub green: Option<bool>,
+    pub blue: Option<bool>,
+}
+
+impl ProfileLeds {
+    pub fn get(&self, led: ProfileLed) -> Option<bool> {
+        match led {
+            ProfileLed::Red => self.red,
+            ProfileLed::Green => self.green,
+            ProfileLed::Blue => self.blue,
+        }
+    }
+
+    pub fn get_mut(&mut self, led: ProfileLed) -> Option<&mut bool> {
+        match led {
+            ProfileLed::Red => self.red.as_mut(),
+            ProfileLed::Green => self.green.as_mut(),
+            ProfileLed::Blue => self.blue.as_mut(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChannelState {
+    /// 1'den başlar.
+    pub number: u16,
+    pub brightness: Option<f64>,
+    pub size: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Channels {
+    pub count: u16,
+    pub entries: Vec<ChannelState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HyperPolling {
+    /// 1 bağlantı, 2 pil, 3 pil uyarısı.
+    pub led: Option<u8>,
+    /// Üç ışığın kipleri: 0 kapalı, 1 pil, 2 bağlantı, 3 tepki hızı, 4 DPI.
+    pub multi: Option<[u8; 3]>,
+    pub pair: bool,
+    pub unpair: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Settings {
     pub poll_rate: Option<PollRate>,
@@ -323,6 +467,12 @@ pub enum Setting {
     DpiStages(DpiStages),
     IdleMinutes(u16),
     LowBattery(u8),
+    MacroMode(bool),
+    MacroEffect(u8),
+    ScrollMode(bool),
+    ScrollAcceleration(bool),
+    ScrollSmartReel(bool),
+    KeyswitchOptimization(bool),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -341,6 +491,22 @@ pub struct Device {
     pub keys: Option<KeyColors>,
     /// Işıkları kare kare gönderilebiliyor mu.
     pub frames: bool,
+    pub image_url: Option<String>,
+    pub vid_pid: Option<(u16, u16)>,
+    pub driver_version: Option<String>,
+    pub logo_active: Option<bool>,
+    pub charge_effect: bool,
+    pub charge_colour: bool,
+    pub channels: Option<Channels>,
+    pub profile_leds: Option<ProfileLeds>,
+    pub macro_mode: Option<bool>,
+    pub macro_effect: Option<u8>,
+    pub scroll_mode: Option<bool>,
+    pub scroll_acceleration: Option<bool>,
+    pub scroll_smart_reel: Option<bool>,
+    pub keyswitch_optimization: Option<bool>,
+    pub hyper_polling: Option<HyperPolling>,
+    pub mug: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -362,6 +528,54 @@ pub enum Command {
         serial: String,
         zone: Zone,
         percent: f64,
+    },
+    LogoActive {
+        serial: String,
+        active: bool,
+    },
+    ChargeEffect {
+        serial: String,
+        colour: bool,
+    },
+    ChargeColour {
+        serial: String,
+        colour: Rgb,
+    },
+    ChannelBrightness {
+        serial: String,
+        channel: u16,
+        percent: f64,
+    },
+    ChannelSize {
+        serial: String,
+        channel: u16,
+        size: u16,
+    },
+    ProfileLed {
+        serial: String,
+        led: ProfileLed,
+        on: bool,
+    },
+    HyperPollingLed {
+        serial: String,
+        mode: u8,
+    },
+    HyperPollingMultiLed {
+        serial: String,
+        modes: [u8; 3],
+    },
+    HyperPollingPair {
+        serial: String,
+        pid: u16,
+    },
+    HyperPollingUnpair {
+        serial: String,
+        pid: u16,
+    },
+    Screensaver(bool),
+    SaveService {
+        key: crate::service::StartupKey,
+        value: bool,
     },
     Dpi {
         serial: String,
@@ -413,6 +627,82 @@ impl Command {
                     ..
                 },
             ) => serial == old_serial && zone == old_zone,
+            (
+                Self::LogoActive { serial, .. },
+                Self::LogoActive {
+                    serial: old_serial, ..
+                },
+            )
+            | (
+                Self::ChargeEffect { serial, .. },
+                Self::ChargeEffect {
+                    serial: old_serial, ..
+                },
+            )
+            | (
+                Self::ChargeColour { serial, .. },
+                Self::ChargeColour {
+                    serial: old_serial, ..
+                },
+            )
+            | (
+                Self::HyperPollingLed { serial, .. },
+                Self::HyperPollingLed {
+                    serial: old_serial, ..
+                },
+            )
+            | (
+                Self::HyperPollingMultiLed { serial, .. },
+                Self::HyperPollingMultiLed {
+                    serial: old_serial, ..
+                },
+            ) => serial == old_serial,
+            (
+                Self::HyperPollingPair { serial, pid },
+                Self::HyperPollingPair {
+                    serial: old_serial,
+                    pid: old_pid,
+                },
+            )
+            | (
+                Self::HyperPollingUnpair { serial, pid },
+                Self::HyperPollingUnpair {
+                    serial: old_serial,
+                    pid: old_pid,
+                },
+            ) => serial == old_serial && pid == old_pid,
+            (
+                Self::ChannelBrightness {
+                    serial, channel, ..
+                },
+                Self::ChannelBrightness {
+                    serial: old_serial,
+                    channel: old_channel,
+                    ..
+                },
+            )
+            | (
+                Self::ChannelSize {
+                    serial, channel, ..
+                },
+                Self::ChannelSize {
+                    serial: old_serial,
+                    channel: old_channel,
+                    ..
+                },
+            ) => serial == old_serial && channel == old_channel,
+            (
+                Self::ProfileLed { serial, led, .. },
+                Self::ProfileLed {
+                    serial: old_serial,
+                    led: old_led,
+                    ..
+                },
+            ) => serial == old_serial && led == old_led,
+            (Self::SaveService { key, .. }, Self::SaveService { key: old_key, .. }) => {
+                key == old_key
+            }
+            (Self::Screensaver(_), Self::Screensaver(_)) => true,
             (
                 Self::Setting { serial, setting },
                 Self::Setting {
@@ -483,9 +773,22 @@ impl Capabilities {
     fn effects(&self, zone: Zone) -> Vec<Effect> {
         Effect::ALL
             .into_iter()
-            .filter(|effect| self.has(effect.interface(zone), &effect.method(zone)))
+            .filter(|effect| {
+                let allowed = *effect != Effect::Pulsate || zone == Zone::Main;
+                allowed
+                    && (self.has(effect.interface(zone), &effect.method(zone))
+                        || (*effect == Effect::Static
+                            && zone == Zone::Main
+                            && self.has(BW2013, "setStatic")))
+            })
             .collect()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServiceInfo {
+    pub screensaver: Option<bool>,
+    pub version: Option<String>,
 }
 
 pub struct Client {
@@ -497,6 +800,7 @@ pub struct Client {
 pub fn run_without_client(command: &Command) -> Option<Result<()>> {
     match command {
         Command::SavePreferences(preferences) => Some(crate::tray::apply(preferences)),
+        Command::SaveService { key, value } => Some(crate::service::save_startup(*key, *value)),
         Command::StartDaemon => Some(start_daemon()),
         Command::Refresh | Command::RefreshHeadset | Command::RefreshAudio => Some(Ok(())),
         Command::AudioMute { channel, muted } => Some(crate::audio::set_mute(*channel, *muted)),
@@ -575,6 +879,29 @@ impl Client {
 
     fn serials(&self) -> Result<Vec<String>> {
         self.call(ROOT_PATH, "razer.devices", "getDevices", &())
+    }
+
+    pub fn service_info(&self) -> ServiceInfo {
+        let caps = self.capabilities("service", ROOT_PATH).ok();
+        let has = |interface: &str, method: &str| {
+            caps.as_ref()
+                .is_some_and(|caps| caps.has(interface, method))
+        };
+        ServiceInfo {
+            screensaver: (has("razer.devices", "getOffOnScreensaver")
+                && has("razer.devices", "enableTurnOffOnScreensaver"))
+            .then(|| {
+                self.call::<_, bool>(ROOT_PATH, "razer.devices", "getOffOnScreensaver", &())
+                    .ok()
+            })
+            .flatten(),
+            version: has("razer.daemon", "version")
+                .then(|| {
+                    self.call::<_, String>(ROOT_PATH, "razer.daemon", "version", &())
+                        .ok()
+                })
+                .flatten(),
+        }
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
@@ -659,6 +986,123 @@ impl Client {
             .collect();
 
         let name: String = self.call(&path, MISC, "getDeviceName", &())?;
+        let read_bool = |interface: &str, get: &str, set: &str| {
+            (caps.has(interface, get) && caps.has(interface, set))
+                .then(|| self.call::<_, bool>(&path, interface, get, &()).ok())
+                .flatten()
+        };
+        let image_url = caps
+            .has(MISC, "getDeviceImage")
+            .then(|| {
+                self.call::<_, String>(&path, MISC, "getDeviceImage", &())
+                    .ok()
+            })
+            .flatten()
+            .filter(|url| !url.is_empty());
+        let vid_pid = caps
+            .has(MISC, "getVidPid")
+            .then(|| self.call::<_, Vec<i32>>(&path, MISC, "getVidPid", &()).ok())
+            .flatten()
+            .and_then(|ids| match ids.as_slice() {
+                [vid, pid, ..] => Some((u16::try_from(*vid).ok()?, u16::try_from(*pid).ok()?)),
+                _ => None,
+            });
+        let driver_version = caps
+            .has(MISC, "getDriverVersion")
+            .then(|| {
+                self.call::<_, String>(&path, MISC, "getDriverVersion", &())
+                    .ok()
+            })
+            .flatten();
+        let macro_effect = (caps.has(MACRO_MODE, "getMacroEffect")
+            && caps.has(MACRO_MODE, "setMacroEffect"))
+        .then(|| {
+            self.call::<_, i32>(&path, MACRO_MODE, "getMacroEffect", &())
+                .ok()
+        })
+        .flatten()
+        .and_then(|effect| u8::try_from(effect).ok())
+        .filter(|effect| *effect <= 1);
+        let scroll_mode = (caps.has(SCROLL, "getScrollMode") && caps.has(SCROLL, "setScrollMode"))
+            .then(|| self.call::<_, u8>(&path, SCROLL, "getScrollMode", &()).ok())
+            .flatten()
+            .and_then(|mode| match mode {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            });
+        let profile_leds = {
+            let red = read_bool(PROFILE_LED, "getRedLED", "setRedLED");
+            let green = read_bool(PROFILE_LED, "getGreenLED", "setGreenLED");
+            let blue = read_bool(PROFILE_LED, "getBlueLED", "setBlueLED");
+            (red.is_some() || green.is_some() || blue.is_some()).then_some(ProfileLeds {
+                red,
+                green,
+                blue,
+            })
+        };
+        let channels = caps
+            .has(CHANNEL, "getNumChannels")
+            .then(|| {
+                self.call::<_, u16>(&path, CHANNEL, "getNumChannels", &())
+                    .ok()
+            })
+            .flatten()
+            .map(|count| Channels {
+                count,
+                entries: (1..=count)
+                    .map(|number| ChannelState {
+                        number,
+                        brightness: (caps.has(CHANNEL, "getChannelBrightness")
+                            && caps.has(CHANNEL, "setChannelBrightness"))
+                        .then(|| {
+                            self.call::<_, f64>(&path, CHANNEL, "getChannelBrightness", &number)
+                                .ok()
+                        })
+                        .flatten(),
+                        size: (caps.has(CHANNEL, "getChannelSize")
+                            && caps.has(CHANNEL, "setChannelSize"))
+                        .then(|| {
+                            self.call::<_, i32>(&path, CHANNEL, "getChannelSize", &number)
+                                .ok()
+                        })
+                        .flatten()
+                        .and_then(|size| u16::try_from(size).ok()),
+                    })
+                    .collect(),
+            });
+        let pair = caps.has(MISC, "setHyperPollingPair");
+        let unpair = caps.has(MISC, "setHyperPollingUnpair");
+        let hyper_led = (caps.has(MISC, "getHyperPollingLED")
+            && caps.has(MISC, "setHyperPollingLED"))
+        .then(|| {
+            self.call::<_, u8>(&path, MISC, "getHyperPollingLED", &())
+                .ok()
+        })
+        .flatten()
+        .filter(|mode| (1..=3).contains(mode));
+        let hyper_multi = (caps.has(MISC, "getHyperPollingMultiLEDModes")
+            && caps.has(MISC, "setHyperPollingMultiLEDModes"))
+        .then(|| {
+            self.call::<_, Vec<u8>>(&path, MISC, "getHyperPollingMultiLEDModes", &())
+                .ok()
+        })
+        .flatten()
+        .and_then(|bytes| {
+            let modes: [u8; 3] = bytes.get(..3)?.try_into().ok()?;
+            modes.iter().all(|mode| *mode <= 4).then_some(modes)
+        });
+        let hyper_polling = (pair || unpair || hyper_led.is_some() || hyper_multi.is_some())
+            .then_some(HyperPolling {
+                led: hyper_led,
+                multi: hyper_multi,
+                pair,
+                unpair,
+            });
+        let mug = caps
+            .has(MUG, "isMugPresent")
+            .then(|| self.call::<_, bool>(&path, MUG, "isMugPresent", &()).ok())
+            .flatten();
         Ok(Device {
             layout: self.read(&path, &caps, MISC, "getKeyboardLayout"),
             keys: self.keys(&path, &caps, &serial, &name),
@@ -671,6 +1115,34 @@ impl Client {
             settings: self.settings(&path, &caps),
             zones,
             serial,
+            image_url,
+            vid_pid,
+            driver_version,
+            logo_active: read_bool(
+                "razer.device.lighting.logo",
+                "getLogoActive",
+                "setLogoActive",
+            ),
+            charge_effect: caps.has(LIGHTING_POWER, "setChargeEffect"),
+            charge_colour: caps.has(LIGHTING_POWER, "setChargeColour"),
+            channels,
+            profile_leds,
+            macro_mode: read_bool(MACRO_MODE, "getMacroMode", "setMacroMode"),
+            macro_effect,
+            scroll_mode,
+            scroll_acceleration: read_bool(
+                SCROLL,
+                "getScrollAcceleration",
+                "setScrollAcceleration",
+            ),
+            scroll_smart_reel: read_bool(SCROLL, "getScrollSmartReel", "setScrollSmartReel"),
+            keyswitch_optimization: read_bool(
+                KEY_OPTIMIZATION,
+                "getKeyswitchOptimization",
+                "setKeyswitchOptimization",
+            ),
+            hyper_polling,
+            mug,
         })
     }
 
@@ -687,9 +1159,10 @@ impl Client {
             .read::<String>(path, caps, interface, &getter("Effect"))
             .and_then(|name| Effect::from_name(&name));
         let colors: Option<Vec<u8>> = self.read(path, caps, interface, &getter("EffectColors"));
-        if let Some([r, g, b, r2, g2, b2, ..]) = colors.as_deref() {
+        if let Some([r, g, b, r2, g2, b2, r3, g3, b3, ..]) = colors.as_deref() {
             args.color = Rgb([*r, *g, *b]);
             args.color2 = Rgb([*r2, *g2, *b2]);
+            args.color3 = Rgb([*r3, *g3, *b3]);
         }
         if let Some(speed) = self.read::<i32>(path, caps, interface, &getter("EffectSpeed")) {
             args.speed = speed.clamp(1, 4) as u8;
@@ -838,6 +1311,112 @@ impl Client {
                     percent,
                 )
             }
+            Command::LogoActive { serial, active } => self.call(
+                &device_path(serial),
+                "razer.device.lighting.logo",
+                "setLogoActive",
+                active,
+            ),
+            Command::ChargeEffect { serial, colour } => self.call(
+                &device_path(serial),
+                LIGHTING_POWER,
+                "setChargeEffect",
+                &u8::from(*colour),
+            ),
+            Command::ChargeColour { serial, colour } => {
+                let Rgb([r, g, b]) = *colour;
+                self.call(
+                    &device_path(serial),
+                    LIGHTING_POWER,
+                    "setChargeColour",
+                    &(r, g, b),
+                )
+            }
+            Command::ChannelBrightness {
+                serial,
+                channel,
+                percent,
+            } => {
+                ensure!(
+                    (0.0..=100.0).contains(percent),
+                    "{}",
+                    t(
+                        "parlaklık 0 ile 100 arasında olmalı",
+                        "brightness must be between 0 and 100"
+                    )
+                );
+                self.call(
+                    &device_path(serial),
+                    CHANNEL,
+                    "setChannelBrightness",
+                    &(*channel, *percent),
+                )
+            }
+            Command::ChannelSize {
+                serial,
+                channel,
+                size,
+            } => {
+                ensure!(*size <= 255, "channel LED count must be 255 or less");
+                self.call(
+                    &device_path(serial),
+                    CHANNEL,
+                    "setChannelSize",
+                    &(*channel, i32::from(*size)),
+                )
+            }
+            Command::ProfileLed { serial, led, on } => self.call(
+                &device_path(serial),
+                PROFILE_LED,
+                &format!("set{}LED", led.method()),
+                on,
+            ),
+            Command::HyperPollingLed { serial, mode } => {
+                ensure!((1..=3).contains(mode), "indicator LED mode must be 1 to 3");
+                self.call(&device_path(serial), MISC, "setHyperPollingLED", mode)
+            }
+            Command::HyperPollingMultiLed { serial, modes } => {
+                ensure!(
+                    modes.iter().all(|mode| *mode <= 4),
+                    "indicator LED modes must be 0 to 4"
+                );
+                self.call(
+                    &device_path(serial),
+                    MISC,
+                    "setHyperPollingMultiLEDModes",
+                    &(modes[0], modes[1], modes[2]),
+                )
+            }
+            Command::HyperPollingPair { serial, pid } => {
+                ensure!(
+                    HYPER_POLLING_MICE.iter().any(|(known, _)| known == pid),
+                    "unknown HyperPolling mouse id"
+                );
+                self.call::<_, ()>(
+                    &device_path(serial),
+                    MISC,
+                    "setHyperPollingPair",
+                    &format!("0x{pid:04X}"),
+                )
+            }
+            Command::HyperPollingUnpair { serial, pid } => {
+                ensure!(
+                    HYPER_POLLING_MICE.iter().any(|(known, _)| known == pid),
+                    "unknown HyperPolling mouse id"
+                );
+                self.call::<_, ()>(
+                    &device_path(serial),
+                    MISC,
+                    "setHyperPollingUnpair",
+                    &format!("0x{pid:04X}"),
+                )
+            }
+            Command::Screensaver(enabled) => self.call::<_, ()>(
+                ROOT_PATH,
+                "razer.devices",
+                "enableTurnOffOnScreensaver",
+                enabled,
+            ),
             Command::Dpi { serial, x, y } => {
                 let path = device_path(serial);
                 self.call(&path, DPI, "setDPI", &(*x, *y))
@@ -850,6 +1429,7 @@ impl Client {
             Command::Keys { serial, colors } => self.set_keys(serial, colors),
             Command::SaveDesk(desk) => desk.save(),
             Command::SavePreferences(_)
+            | Command::SaveService { .. }
             | Command::Refresh
             | Command::RefreshHeadset
             | Command::RefreshAudio
@@ -895,7 +1475,8 @@ impl Client {
                 continue;
             };
             for zone in Zone::ALL {
-                if serial == source && zone == Zone::Main {
+                // Şarj bölgeleri pil durumunu gösterir; eşitlenen efekt oraya yazılmaz.
+                if zone.shows_charge() || (serial == source && zone == Zone::Main) {
                     continue;
                 }
                 if let Some(effect) = effect.closest(&caps.effects(zone)) {
@@ -961,6 +1542,21 @@ impl Client {
                 );
                 self.call(path, POWER, "setLowBatteryThreshold", percent)
             }
+            Setting::MacroMode(enabled) => self.call(path, MACRO_MODE, "setMacroMode", enabled),
+            Setting::MacroEffect(effect) => {
+                ensure!(*effect <= 1, "macro LED effect must be 0 or 1");
+                self.call(path, MACRO_MODE, "setMacroEffect", effect)
+            }
+            Setting::ScrollMode(free) => self.call(path, SCROLL, "setScrollMode", &u8::from(*free)),
+            Setting::ScrollAcceleration(enabled) => {
+                self.call(path, SCROLL, "setScrollAcceleration", enabled)
+            }
+            Setting::ScrollSmartReel(enabled) => {
+                self.call(path, SCROLL, "setScrollSmartReel", enabled)
+            }
+            Setting::KeyswitchOptimization(enabled) => {
+                self.call(path, KEY_OPTIMIZATION, "setKeyswitchOptimization", enabled)
+            }
         }
     }
 
@@ -976,20 +1572,37 @@ impl Client {
             t("yön 1 veya 2 olmalı", "direction must be 1 or 2")
         );
         let path = device_path(serial);
+        // Eski BlackWidow'larda `setStatic` renk almaz ve bw2013 arayüzündedir.
+        if effect == Effect::Static && zone == Zone::Main {
+            let caps = self.capabilities(serial, &path)?;
+            if !caps.has(CHROMA, "setStatic") && caps.has(BW2013, "setStatic") {
+                return self.call(&path, BW2013, "setStatic", &());
+            }
+        }
         let interface = effect.interface(zone);
         let method = effect.method(zone);
         let Rgb([r, g, b]) = args.color;
         let Rgb([r2, g2, b2]) = args.color2;
+        let Rgb([r3, g3, b3]) = args.color3;
         match effect {
-            Effect::None | Effect::Spectrum | Effect::BreathRandom => {
-                self.call(&path, interface, &method, &())
-            }
-            Effect::Static | Effect::BreathSingle => {
+            Effect::None
+            | Effect::Spectrum
+            | Effect::BreathRandom
+            | Effect::BreathMono
+            | Effect::On
+            | Effect::Pulsate => self.call(&path, interface, &method, &()),
+            Effect::Static | Effect::BreathSingle | Effect::Blinking => {
                 self.call(&path, interface, &method, &(r, g, b))
             }
             Effect::Wave | Effect::Wheel => self.call(&path, interface, &method, &args.direction),
             Effect::Reactive => self.call(&path, interface, &method, &(r, g, b, args.speed)),
             Effect::BreathDual => self.call(&path, interface, &method, &(r, g, b, r2, g2, b2)),
+            Effect::BreathTriple => self.call(
+                &path,
+                interface,
+                &method,
+                &(r, g, b, r2, g2, b2, r3, g3, b3),
+            ),
             Effect::Starlight => self.call(&path, interface, &method, &args.speed),
             Effect::StarlightSingle => self.call(&path, interface, &method, &(r, g, b, args.speed)),
             Effect::StarlightDual => self.call(
@@ -1118,6 +1731,22 @@ mod tests {
             layout: None,
             keys: None,
             frames: false,
+            image_url: None,
+            vid_pid: None,
+            driver_version: None,
+            logo_active: None,
+            charge_effect: false,
+            charge_colour: false,
+            channels: None,
+            profile_leds: None,
+            macro_mode: None,
+            macro_effect: None,
+            scroll_mode: None,
+            scroll_acceleration: None,
+            scroll_smart_reel: None,
+            keyswitch_optimization: None,
+            hyper_polling: None,
+            mug: None,
         }
     }
 
@@ -1145,7 +1774,7 @@ mod tests {
             let name = name[..1].to_lowercase() + &name[1..];
             assert_eq!(Effect::from_name(&name), Some(effect), "{name}");
         }
-        assert_eq!(Effect::from_name("blinking"), None);
+        assert_eq!(Effect::from_name("unknownEffect"), None);
     }
 
     #[test]
@@ -1271,5 +1900,259 @@ mod tests {
             assert!(matches!(run_without_client(&command), Some(Ok(()))));
         }
         assert!(run_without_client(&Command::SyncEffects(false)).is_none());
+    }
+
+    /// Uygulamanın üretebildiği tüm `arayüz.metot` adları. Bölge ve efekt adları
+    /// aynı `Zone`/`Effect` tablolarından türetilir; elle ikinci liste tutulmaz.
+    fn app_endpoints() -> Vec<String> {
+        let mut names = Vec::new();
+        for zone in Zone::ALL {
+            let brightness = zone.brightness_interface();
+            names.push(format!("{brightness}.get{}Brightness", zone.infix()));
+            names.push(format!("{brightness}.set{}Brightness", zone.infix()));
+            let effects = zone.effect_interface();
+            for getter in ["Effect", "EffectColors", "EffectSpeed", "WaveDir"] {
+                names.push(format!("{effects}.get{}{getter}", zone.infix()));
+            }
+            for effect in Effect::ALL {
+                names.push(format!(
+                    "{}.{}",
+                    effect.interface(zone),
+                    effect.method(zone)
+                ));
+            }
+        }
+        let explicit = [
+            (MISC, "getDeviceName"),
+            (MISC, "getDeviceType"),
+            (MISC, "getKeyboardLayout"),
+            (MISC, "getFirmware"),
+            (MISC, "getMatrixDimensions"),
+            (MISC, "getPollRate"),
+            (MISC, "setPollRate"),
+            (MISC, "getSupportedPollRates"),
+            (MISC, "getVidPid"),
+            (MISC, "getDriverVersion"),
+            (MISC, "getDeviceImage"),
+            (MISC, "getHyperPollingLED"),
+            (MISC, "setHyperPollingLED"),
+            (MISC, "getHyperPollingMultiLEDModes"),
+            (MISC, "setHyperPollingMultiLEDModes"),
+            (MISC, "setHyperPollingPair"),
+            (MISC, "setHyperPollingUnpair"),
+            (CHROMA, "setCustom"),
+            (CHROMA, "setKeyRow"),
+            (BW2013, "setStatic"),
+            (POWER, "getBattery"),
+            (POWER, "isCharging"),
+            (POWER, "getIdleTime"),
+            (POWER, "setIdleTime"),
+            (POWER, "getLowBatteryThreshold"),
+            (POWER, "setLowBatteryThreshold"),
+            (DPI, "getDPI"),
+            (DPI, "setDPI"),
+            (DPI, "getDPIStages"),
+            (DPI, "setDPIStages"),
+            (DPI, "maxDPI"),
+            (DPI, "availableDPI"),
+            (GAME_MODE, "getGameMode"),
+            (GAME_MODE, "setGameMode"),
+            (MACRO_MODE, "getMacroMode"),
+            (MACRO_MODE, "setMacroMode"),
+            (MACRO_MODE, "getMacroEffect"),
+            (MACRO_MODE, "setMacroEffect"),
+            (KEY_OPTIMIZATION, "getKeyswitchOptimization"),
+            (KEY_OPTIMIZATION, "setKeyswitchOptimization"),
+            (SCROLL, "getScrollMode"),
+            (SCROLL, "setScrollMode"),
+            (SCROLL, "getScrollAcceleration"),
+            (SCROLL, "setScrollAcceleration"),
+            (SCROLL, "getScrollSmartReel"),
+            (SCROLL, "setScrollSmartReel"),
+            (CHANNEL, "getNumChannels"),
+            (CHANNEL, "getChannelBrightness"),
+            (CHANNEL, "setChannelBrightness"),
+            (CHANNEL, "getChannelSize"),
+            (CHANNEL, "setChannelSize"),
+            (LIGHTING_POWER, "setChargeEffect"),
+            (LIGHTING_POWER, "setChargeColour"),
+            (PROFILE_LED, "getRedLED"),
+            (PROFILE_LED, "setRedLED"),
+            (PROFILE_LED, "getGreenLED"),
+            (PROFILE_LED, "setGreenLED"),
+            (PROFILE_LED, "getBlueLED"),
+            (PROFILE_LED, "setBlueLED"),
+            ("razer.device.lighting.logo", "getLogoActive"),
+            ("razer.device.lighting.logo", "setLogoActive"),
+            (MUG, "isMugPresent"),
+            ("razer.devices", "getDevices"),
+            ("razer.devices", "getSyncEffects"),
+            ("razer.devices", "syncEffects"),
+            ("razer.devices", "getOffOnScreensaver"),
+            ("razer.devices", "enableTurnOffOnScreensaver"),
+            ("razer.daemon", "version"),
+        ];
+        names.extend(
+            explicit
+                .into_iter()
+                .map(|(interface, method)| format!("{interface}.{method}")),
+        );
+        names
+    }
+
+    fn quoted(bytes: &[u8], start: usize) -> Option<(String, usize)> {
+        let quote = *bytes.get(start)?;
+        if quote != b'\'' && quote != b'"' {
+            return None;
+        }
+        let mut index = start + 1;
+        while index < bytes.len() && bytes[index] != quote {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            return None;
+        }
+        let value = std::str::from_utf8(&bytes[start + 1..index]).ok()?;
+        Some((value.to_owned(), index + 1))
+    }
+
+    fn python_endpoints(dir: &std::path::Path) -> std::collections::BTreeSet<String> {
+        let mut endpoints = std::collections::BTreeSet::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().and_then(|name| name.to_str()) == Some("py") {
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let bytes = text.as_bytes();
+                    for index in 0..bytes.len() {
+                        if bytes[index] != b'(' {
+                            continue;
+                        }
+                        let mut cursor = index + 1;
+                        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                            cursor += 1;
+                        }
+                        let Some((interface, after)) = quoted(bytes, cursor) else {
+                            continue;
+                        };
+                        if !interface.starts_with("razer.") {
+                            continue;
+                        }
+                        cursor = after;
+                        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                            cursor += 1;
+                        }
+                        if bytes.get(cursor) != Some(&b',') {
+                            continue;
+                        }
+                        cursor += 1;
+                        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                            cursor += 1;
+                        }
+                        let Some((method, _)) = quoted(bytes, cursor) else {
+                            continue;
+                        };
+                        if !method.is_empty()
+                            && method
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                        {
+                            endpoints.insert(format!("{interface}.{method}"));
+                        }
+                    }
+                }
+            }
+        }
+        endpoints
+    }
+
+    /// Uygulamanın kullanmadığı bilinen uçlar ve nedenleri.
+    const IGNORED_ENDPOINTS: [(&str, &str); 11] = [
+        (
+            "razer.device.misc.suspendDevice",
+            "service uses it for the screensaver",
+        ),
+        (
+            "razer.device.misc.resumeDevice",
+            "service uses it for the screensaver",
+        ),
+        (
+            "razer.device.misc.getDeviceMode",
+            "driver mode would break keys",
+        ),
+        (
+            "razer.device.misc.setDeviceMode",
+            "driver mode would break keys",
+        ),
+        (
+            "razer.device.misc.triggerReactive",
+            "fire-and-forget reactive trigger",
+        ),
+        (
+            "razer.device.misc.hasMatrix",
+            "redundant with getMatrixDimensions",
+        ),
+        (
+            "razer.device.misc.getSerial",
+            "serial comes from the device list and path",
+        ),
+        (
+            "razer.device.lighting.chroma.restoreLastEffect",
+            "daemon restores its own effects; app sends the current one",
+        ),
+        ("razer.daemon.stop", "the app never stops the service"),
+        (
+            "razer.devices.supportedDevices",
+            "the app lists devices through getDevices",
+        ),
+        (
+            "razer.device.lighting.kraken.setCustom",
+            "headset lighting is outside the device pages",
+        ),
+    ];
+
+    #[test]
+    fn every_daemon_endpoint_is_supported_or_ignored() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../daemon/openrazer_daemon");
+        let endpoints = python_endpoints(&root);
+        assert!(
+            endpoints.len() > 200,
+            "only {} endpoints parsed",
+            endpoints.len()
+        );
+        for known in [
+            "razer.daemon.version",
+            "razer.device.misc.getVidPid",
+            "razer.device.lighting.chroma.setBreathTriple",
+            "razer.device.scroll.setScrollSmartReel",
+            "razer.device.lighting.logo.setLogoOn",
+            "razer.device.lighting.bw2013.setPulsate",
+        ] {
+            assert!(endpoints.contains(known), "parser missed {known}");
+        }
+        let supported: std::collections::BTreeSet<String> = app_endpoints().into_iter().collect();
+        let ignored: std::collections::BTreeSet<&str> =
+            IGNORED_ENDPOINTS.iter().map(|(name, _)| *name).collect();
+        let missing: Vec<&String> = endpoints
+            .iter()
+            .filter(|name| !supported.contains(*name) && !ignored.contains(name.as_str()))
+            .collect();
+        assert!(missing.is_empty(), "unhandled endpoints: {missing:?}");
+        for (name, reason) in IGNORED_ENDPOINTS {
+            assert!(
+                endpoints.contains(name),
+                "ignore list names unknown endpoint {name}"
+            );
+            assert!(!reason.is_empty(), "{name}: missing reason");
+        }
     }
 }

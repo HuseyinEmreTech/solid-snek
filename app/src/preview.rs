@@ -84,7 +84,7 @@ impl<'a> Light<'a> {
     pub fn moves(&self) -> bool {
         !matches!(
             self.pattern,
-            Pattern::Keys(_) | Pattern::Effect(Effect::None | Effect::Static, _)
+            Pattern::Keys(_) | Pattern::Effect(Effect::None | Effect::Static | Effect::On, _)
         )
     }
 
@@ -146,6 +146,7 @@ fn noise(seed: u32) -> f32 {
 fn simulate(effect: Effect, args: EffectArgs, x: f32, y: f32, seed: u32, time: f32) -> Color {
     let first = linear(args.color);
     let second = linear(args.color2);
+    let third = linear(args.color3);
     // 1 sağa ya da saat yönüne, 2 tersine.
     let forward = if args.direction == 1 { 1.0 } else { -1.0 };
     let length = f32::from(args.speed);
@@ -159,13 +160,22 @@ fn simulate(effect: Effect, args: EffectArgs, x: f32, y: f32, seed: u32, time: f
             let angle = (y - 0.5).atan2((x - 0.5) * ASPECT);
             rainbow(angle / TAU - forward * time * 0.25)
         }
-        Effect::BreathSingle | Effect::BreathDual | Effect::BreathRandom => {
+        Effect::BreathSingle
+        | Effect::BreathDual
+        | Effect::BreathTriple
+        | Effect::BreathRandom
+        | Effect::BreathMono => {
             let breath = time / 4.0;
             let cycle = breath.floor() as u32;
             let color = match effect {
-                Effect::BreathSingle => first,
+                Effect::BreathSingle | Effect::BreathMono => first,
                 Effect::BreathDual if cycle.is_multiple_of(2) => first,
                 Effect::BreathDual => second,
+                Effect::BreathTriple => match cycle % 3 {
+                    0 => first,
+                    1 => second,
+                    _ => third,
+                },
                 _ => rainbow(noise(cycle + 7)),
             };
             scale(color, (breath.fract() * TAU / 2.0).sin().powi(2))
@@ -198,6 +208,15 @@ fn simulate(effect: Effect, args: EffectArgs, x: f32, y: f32, seed: u32, time: f
                 _ => rainbow(noise(cycle + 5)),
             };
             scale(color, ring.max(0.0) * (1.0 - press.fract() * 0.6))
+        }
+        Effect::Blinking => {
+            let lit = (time / 0.6).fract() < 0.5;
+            scale(first, if lit { 1.0 } else { 0.0 })
+        }
+        Effect::On => first,
+        Effect::Pulsate => {
+            let pulse = (time / 2.0 * TAU / 2.0).sin().powi(2);
+            scale(first, pulse)
         }
     }
 }
@@ -241,7 +260,9 @@ pub fn raster_tile(painter: &Painter, rect: Rect, light: &Light<'_>, ground: Col
             | Effect::StarlightDual
             | Effect::Reactive => (Some(8.0), true),
             // Hiç değişmeyen ışık düz görünür, yanıp sönen nefesle karışmaz.
-            Effect::Ripple | Effect::RippleRandom | Effect::Static | Effect::None => (None, true),
+            Effect::Ripple | Effect::RippleRandom | Effect::Static | Effect::None | Effect::On => {
+                (None, true)
+            }
             _ => (None, false),
         },
     };
@@ -307,7 +328,12 @@ fn tile_color(light: &Light<'_>, x: f32, y: f32) -> Color32 {
         return light.at(x, y, (row, 1 + (x * 22.0) as usize));
     };
     match effect {
-        Effect::None | Effect::Static | Effect::Wheel => light.at(x, y, (0, 0)),
+        Effect::None
+        | Effect::Static
+        | Effect::Wheel
+        | Effect::On
+        | Effect::Blinking
+        | Effect::Pulsate => light.at(x, y, (0, 0)),
         Effect::Wave => light.at(y, 0.5, (0, 0)),
         // Aynı anda tek renk vardır: her çubuk grubu bir sonraki renktir.
         Effect::Spectrum => {
@@ -315,7 +341,11 @@ fn tile_color(light: &Light<'_>, x: f32, y: f32) -> Color32 {
             at_time(time + group * 4.2).at(x, y, (0, 0))
         }
         // İki nefeslik süre: iki renkli nefeste ikisi de görünür.
-        Effect::BreathSingle | Effect::BreathDual | Effect::BreathRandom => {
+        Effect::BreathSingle
+        | Effect::BreathDual
+        | Effect::BreathTriple
+        | Effect::BreathMono
+        | Effect::BreathRandom => {
             let start = if light.time.is_some() { time } else { 0.0 };
             at_time(start + y * 8.0).at(x, y, (0, 0))
         }
@@ -704,6 +734,7 @@ mod tests {
         let args = EffectArgs {
             color: RED,
             color2: BLUE,
+            color3: Rgb([0, 255, 0]),
             speed: 2,
             direction,
         };
