@@ -369,8 +369,15 @@ impl Store {
 
     fn load(path: PathBuf) -> Result<Self> {
         let keyboards = match fs::read_to_string(&path) {
-            Ok(text) => toml::from_str(&text)
-                .with_context(|| t("dosya bozuk: ", "damaged file: ").to_owned() + &show(&path))?,
+            Ok(text) => match toml::from_str(&text) {
+                Ok(keyboards) => keyboards,
+                // Bozuk dosya her komutu hataya düşürmesin; elle kurtarılabilsin diye saklanır.
+                Err(_) => {
+                    fs::rename(&path, path.with_extension("toml.broken"))
+                        .with_context(|| show(&path))?;
+                    BTreeMap::new()
+                }
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => return Err(error).with_context(|| show(&path)),
         };
@@ -388,11 +395,11 @@ impl Store {
         self.save()
     }
 
-    /// Efekt seçilince tuş renkleri ekrandan kalkar ama silinmez. `None` bütün klavyelerdir.
-    pub fn deactivate(&mut self, serial: Option<&str>) -> Result<()> {
+    /// Efekt seçilince tuş renkleri ekrandan kalkar ama silinmez.
+    pub fn deactivate(&mut self, serials: &[String]) -> Result<()> {
         let mut changed = false;
         for (name, keys) in &mut self.keyboards {
-            if keys.active && serial.is_none_or(|serial| serial == name) {
+            if keys.active && serials.contains(name) {
                 keys.active = false;
                 changed = true;
             }
@@ -412,7 +419,8 @@ pub fn write_file(path: &Path, content: &impl Serialize) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let temporary = path.with_extension("toml.new");
+    // Aynı anda açık iki pencere birbirinin geçici dosyasına yazmasın.
+    let temporary = path.with_extension(format!("toml.{}", std::process::id()));
     fs::write(&temporary, toml::to_string(content)?)?;
     fs::rename(&temporary, path)?;
     Ok(())
@@ -479,13 +487,31 @@ mod tests {
         let mut store = Store::load(path.clone()).unwrap();
         store.put("A1", keys.clone()).unwrap();
         store.put("B2", keys.clone()).unwrap();
-        store.deactivate(Some("A1")).unwrap();
+        store.deactivate(&["A1".to_owned()]).unwrap();
 
         let store = Store::load(path).unwrap();
         assert_eq!(store.get("B2", (8, 23)), Some(&keys));
         keys.active = false;
         assert_eq!(store.get("A1", (8, 23)), Some(&keys));
         assert_eq!(store.get("A1", (6, 22)), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_is_set_aside_and_colors_can_be_saved_again() {
+        let dir = std::env::temp_dir().join(format!("solid-snek-damaged-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("keys.toml");
+        fs::write(&path, "[A1\nbozuk").unwrap();
+
+        let mut store = Store::load(path.clone()).unwrap();
+        let keys = KeyColors::filled((8, 23), RED);
+        store.put("A1", keys.clone()).unwrap();
+
+        let store = Store::load(path).unwrap();
+        assert_eq!(store.get("A1", (8, 23)), Some(&keys));
+        let kept = fs::read_to_string(dir.join("keys.toml.broken")).unwrap();
+        assert_eq!(kept, "[A1\nbozuk");
         fs::remove_dir_all(dir).unwrap();
     }
 

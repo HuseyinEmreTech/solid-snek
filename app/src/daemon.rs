@@ -365,6 +365,42 @@ pub enum Command {
     StartDaemon,
 }
 
+impl Command {
+    /// Aynı ayarın yeni değeri mi; öyleyse bekleyen eskisi gönderilmez.
+    pub fn replaces(&self, old: &Self) -> bool {
+        use std::mem::discriminant;
+        let same_target = match (self, old) {
+            (
+                Self::Effect { serial, zone, .. },
+                Self::Effect {
+                    serial: old_serial,
+                    zone: old_zone,
+                    ..
+                },
+            )
+            | (
+                Self::Brightness { serial, zone, .. },
+                Self::Brightness {
+                    serial: old_serial,
+                    zone: old_zone,
+                    ..
+                },
+            ) => serial == old_serial && zone == old_zone,
+            (
+                Self::Setting { serial, setting },
+                Self::Setting {
+                    serial: old_serial,
+                    setting: old_setting,
+                },
+            ) => serial == old_serial && discriminant(setting) == discriminant(old_setting),
+            (Self::Dpi { serial, .. }, Self::Dpi { serial: old, .. })
+            | (Self::Keys { serial, .. }, Self::Keys { serial: old, .. }) => serial == old,
+            _ => true,
+        };
+        discriminant(self) == discriminant(old) && same_target
+    }
+}
+
 /// Daemon'a hiç ulaşılamadı; pencere bunu ayrı bir sayfayla anlatır.
 #[derive(Debug)]
 pub struct DaemonMissing;
@@ -439,9 +475,13 @@ impl Client {
             .with_context(|| format!("{method}: {}", t("yanıt çözülemedi", "unreadable reply")))
     }
 
+    fn serials(&self) -> Result<Vec<String>> {
+        self.call(ROOT_PATH, "razer.devices", "getDevices", &())
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot> {
-        let serials: Vec<String> = self.call(ROOT_PATH, "razer.devices", "getDevices", &())?;
-        let devices = serials
+        let devices = self
+            .serials()?
             .into_iter()
             .map(|serial| self.device(serial))
             .collect::<Result<_>>()?;
@@ -639,9 +679,15 @@ impl Client {
                 args,
             } => {
                 self.set_effect(serial, *zone, *effect, *args)?;
-                // Eşitleme açıkken efekt bütün klavyelere gider, tuş renkleri hepsinde kalkar.
+                // Eşitleme açıkken efekt takılı bütün klavyelere gider, tuş renkleri hepsinde
+                // kalkar. Takılı olmayan klavye kendi renklerini korur.
                 let synced: bool = self.call(ROOT_PATH, "razer.devices", "getSyncEffects", &())?;
-                Store::open()?.deactivate((!synced).then_some(serial.as_str()))
+                let changed = if synced {
+                    self.serials()?
+                } else {
+                    vec![serial.clone()]
+                };
+                Store::open()?.deactivate(&changed)
             }
             Command::Brightness {
                 serial,

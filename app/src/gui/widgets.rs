@@ -96,7 +96,8 @@ pub fn tile(ui: &mut Ui, size: Vec2, selected: bool, label: &str, light: &Light<
         time: light.time.filter(|_| live),
         ..*light
     };
-    if live && light.time.is_some() && light.moves() {
+    let focused = ui.input(|input| input.focused);
+    if live && focused && light.time.is_some() && light.moves() {
         ui.ctx().request_repaint_after(super::FRAME);
     }
     preview::raster_tile(ui.painter(), bars, &light, theme::PANEL);

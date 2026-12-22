@@ -204,6 +204,8 @@ struct App {
     nari: bool,
     /// Yanıtı beklenen komut sayısı. Beklerken gelen eski durum ekrandakini ezmez.
     waiting: usize,
+    /// Gelen son durum ekrana alınmadan atıldı.
+    missed: bool,
     /// Fare düğmesi bırakılınca gönderilecekler.
     pending: Vec<Command>,
     command_error: Option<String>,
@@ -241,6 +243,7 @@ impl App {
             state: None,
             nari: false,
             waiting: 0,
+            missed: false,
             pending: Vec::new(),
             command_error: None,
             selected: None,
@@ -273,6 +276,9 @@ impl App {
                 || ctx.input(|input| input.pointer.any_down());
             if !busy || self.state.is_none() || update.state.is_err() {
                 self.state = Some(update.state);
+                self.missed = false;
+            } else {
+                self.missed = true;
             }
         }
         if !self.keys_restored
@@ -299,6 +305,10 @@ impl App {
     fn flush(&mut self, ctx: &egui::Context) {
         if ctx.input(|input| input.pointer.any_down()) {
             return;
+        }
+        // Fare basılıyken gelen durum atıldı; yoldaki komut yenisini getirmeyecekse istenir.
+        if self.missed && self.waiting == 0 && self.pending.is_empty() {
+            self.pending.push(Command::Refresh);
         }
         for command in self.pending.drain(..) {
             if self.commands.send(command).is_err() {
@@ -370,9 +380,7 @@ impl App {
     }
 
     fn queue(&mut self, command: Command) {
-        let same = std::mem::discriminant(&command);
-        self.pending
-            .retain(|waiting| std::mem::discriminant(waiting) != same);
+        self.pending.retain(|waiting| !command.replaces(waiting));
         self.pending.push(command);
     }
 }
@@ -1263,12 +1271,24 @@ fn paint_keys(
         response.clicked() || pointer.is_some_and(|pos| rect.contains(pos) && response.enabled())
     };
     for (index, (key, rect)) in keyboard.keys.iter().zip(&drawn.keys).enumerate() {
+        let twins = keyboard
+            .keys
+            .iter()
+            .filter(|other| other.label == key.label);
         let label = if key.label.is_empty() {
-            t("Boşluk", "Space")
+            t("Boşluk", "Space").to_owned()
+        } else if twins.count() > 1 {
+            // Ekran okuyucuda iki Shift birbirinden ayrılsın.
+            let (row, column) = (key.row + 1, key.column);
+            let place = t(
+                format!("{row}. satır {column}. sütun"),
+                format!("row {row} column {column}"),
+            );
+            format!("{}, {place}", key.label)
         } else {
-            key.label
+            key.label.to_owned()
         };
-        if item(*rect, id.with(index), label) {
+        if item(*rect, id.with(index), &label) {
             keys.set(key.row, key.column, brush);
         }
     }

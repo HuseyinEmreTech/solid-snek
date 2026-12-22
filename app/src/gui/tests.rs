@@ -318,6 +318,38 @@ fn a_stale_snapshot_does_not_undo_a_click() {
 }
 
 #[test]
+fn a_state_that_arrives_during_a_press_is_asked_for_again() {
+    let mut bench = Bench::new(with(vec![blackwidow()]));
+    bench.click("Dalga");
+    bench.sent();
+    // Komutun sonucu, fare boş bir yerde basılıyken gelir.
+    bench.harness.drag_at(egui::pos2(600.0, 80.0));
+    bench.harness.run();
+    let result = update(with(vec![blackwidow()]), 1);
+    bench.updates.send(result).unwrap();
+    bench.harness.run();
+    assert_eq!(bench.sent(), []);
+    bench.harness.drop_at(egui::pos2(600.0, 80.0));
+    bench.harness.run();
+    assert_eq!(bench.sent(), [Command::Refresh]);
+}
+
+#[test]
+fn only_a_newer_value_of_the_same_setting_replaces_a_waiting_command() {
+    let wave = effect("KB1", Effect::Wave, blue());
+    assert!(effect("KB1", Effect::Static, blue()).replaces(&wave));
+    assert!(!effect("KB2", Effect::Static, blue()).replaces(&wave));
+    let setting = |setting| Command::Setting {
+        serial: "PM1".into(),
+        setting,
+    };
+    let idle = setting(Setting::IdleMinutes(5));
+    assert!(setting(Setting::IdleMinutes(6)).replaces(&idle));
+    assert!(!setting(Setting::LowBattery(10)).replaces(&idle));
+    assert!(!Command::Refresh.replaces(&idle));
+}
+
+#[test]
 fn zones_of_a_mouse_are_set_separately() {
     let mut bench = Bench::new(with(vec![cobra()]));
     bench.click("Logo");
