@@ -2,11 +2,13 @@
 
 mod daemon;
 mod gui;
+mod remap;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use daemon::{Client, Command, Device, Effect, EffectArgs, Rgb, Zone, find_device};
+use remap::RemapArgs;
 
 /// Razer cihazlarını yönetir. Komut verilmezse pencere açılır.
 #[derive(Parser)]
@@ -54,6 +56,8 @@ enum Action {
     },
     /// Bir cihaza verilen efektin diğerlerine de uygulanmasını açar/kapatır
     Sync { state: Switch },
+    /// Tuşları yeniden eşler ve makroları çalıştırır
+    Remap(RemapArgs),
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -64,6 +68,7 @@ enum Switch {
 
 fn main() -> Result<()> {
     match Cli::parse().action {
+        Some(Action::Remap(args)) => remap::run(args),
         Some(action) => run(action),
         None => gui::run(),
     }
@@ -124,6 +129,8 @@ fn run(action: Action) -> Result<()> {
             }
         }
         Action::Sync { state } => Command::SyncEffects(matches!(state, Switch::On)),
+        // Remap main() içinde ele alınır; buraya ulaşmaz.
+        Action::Remap(_) => unreachable!("Remap main() içinde ele alınır"),
     };
     client.run(&command)
 }
