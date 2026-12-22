@@ -5,8 +5,6 @@ mod daemon;
 mod desk;
 mod driver;
 mod gui;
-// Pencere resim modülüne henüz bağlanmadı.
-#[allow(dead_code)]
 mod images;
 mod keys;
 mod lang;

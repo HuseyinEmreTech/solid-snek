@@ -3,7 +3,7 @@
 use eframe::egui::accesskit::Role;
 use eframe::egui::{
     Align2, Button, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense, Shape, Slider,
-    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, color_picker, pos2, vec2,
+    Stroke, StrokeKind, TextureHandle, Ui, Vec2, WidgetInfo, color_picker, pos2, vec2,
 };
 
 use crate::lang::t;
@@ -33,7 +33,13 @@ pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
     }
 }
 
-pub fn rail_item(ui: &mut Ui, selected: bool, title: &str, hint: &str) -> Response {
+pub fn rail_item(
+    ui: &mut Ui,
+    selected: bool,
+    title: &str,
+    hint: &str,
+    picture: Option<&TextureHandle>,
+) -> Response {
     let height = if hint.is_empty() { 40.0 } else { 58.0 };
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
@@ -54,7 +60,25 @@ pub fn rail_item(ui: &mut Ui, selected: bool, title: &str, hint: &str) -> Respon
     };
     let painter = ui.painter_at(rect.expand(6.0));
     painter.rect_filled(rect, 8.0, fill);
-    let text = rect.shrink2(vec2(12.0, 10.0));
+    let text = if let Some(texture) = picture {
+        let square = Rect::from_min_size(
+            pos2(rect.left() + 12.0, rect.center().y - 19.0),
+            vec2(38.0, 38.0),
+        );
+        let size = super::pictures::fit(texture, vec2(38.0, 38.0));
+        super::pictures::paint(
+            ui,
+            Rect::from_center_size(square.center(), size),
+            texture,
+            6,
+        );
+        Rect::from_min_max(
+            pos2(square.right() + 10.0, rect.top() + 10.0),
+            pos2(rect.right() - 12.0, rect.bottom() - 10.0),
+        )
+    } else {
+        rect.shrink2(vec2(12.0, 10.0))
+    };
     // Uzun cihaz adı çubuktan taşmasın, sonuna üç nokta gelsin.
     let mut job =
         eframe::egui::text::LayoutJob::simple_singleline(title.to_owned(), theme::bold(16.0), ink);

@@ -43,6 +43,8 @@ pub struct HeadsetAudio {
 pub struct Microphone {
     pub name: String,
     pub control: Control,
+    /// USB ürün kimliği; okunamadıysa `None`.
+    pub product: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -69,6 +71,7 @@ struct Found {
     name: String,
     control: Control,
     label: String,
+    product: Option<u32>,
 }
 
 /// Saf çözümleme: bozuk JSON hata verir, aygıt yoksa boş sonuç döner.
@@ -85,6 +88,7 @@ pub fn parse(sinks: &str, sources: &str) -> Result<Audio> {
     let microphone = find(sources, Channel::Seiren)?.map(|found| Microphone {
         name: found.label,
         control: found.control,
+        product: found.product,
     });
     Ok(Audio {
         headset,
@@ -169,6 +173,10 @@ fn find(json: &str, channel: Channel) -> Result<Option<Found>> {
             name: entry.name,
             control,
             label: display_name(&entry.properties),
+            product: entry
+                .properties
+                .get("device.product.id")
+                .and_then(|id| parse_id(id)),
         }));
     }
     Ok(None)
@@ -265,12 +273,26 @@ mod tests {
                     muted: false,
                     volume: 100,
                 },
+                product: Some(0x056A),
             })
         );
         let found = find(&sources, Channel::Seiren).unwrap().unwrap();
         assert_eq!(
             found.name,
             "alsa_input.usb-Razer_Inc._Razer_Seiren_V3_Mini-00.mono-fallback"
+        );
+    }
+
+    #[test]
+    fn microphone_product_id_is_parsed() {
+        let sources = sources_of(&[SEIREN_INPUT]);
+        let parsed = parse("[]", &sources).unwrap();
+        assert_eq!(parsed.microphone.unwrap().product, Some(0x056A));
+        let without_id = SEIREN_INPUT.replace(",\"device.product.id\":\"0x056a\"", "");
+        let sources = sources_of(&[&without_id]);
+        assert_eq!(
+            parse("[]", &sources).unwrap().microphone.unwrap().product,
+            None
         );
     }
 
@@ -324,6 +346,7 @@ mod tests {
                     muted: false,
                     volume: 100,
                 },
+                product: Some(0x056A),
             })
         );
         let nari = find(&sources, Channel::Microphone).unwrap().unwrap();

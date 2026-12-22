@@ -119,6 +119,20 @@ fn sections(
     {
         commands.push(Command::SavePreferences(preferences.clone()));
     }
+    let pictures_hint = t(
+        "Resimler ilk seferde Razer'ın sitesinden indirilir ve saklanır.",
+        "Pictures are downloaded from Razer's site once and kept.",
+    );
+    if switch(
+        ui,
+        &mut preferences.pictures,
+        t("Cihaz resimlerini göster", "Show device pictures"),
+        pictures_hint,
+    )
+    .changed()
+    {
+        commands.push(Command::SavePreferences(preferences.clone()));
+    }
     ui.add_space(SECTION_GAP);
 
     service::section(ui, service, commands);

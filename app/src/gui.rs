@@ -1,18 +1,21 @@
 //! egui penceresi. D-Bus çağrıları ayrı iş parçacığında yapılır ki pencere donmasın.
 
 mod performance;
+mod pictures;
 pub(crate) mod service;
 mod settings;
 mod widgets;
 mod window;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use eframe::egui::{
-    self, Frame, Id, Margin, Panel, Rect, RichText, ScrollArea, Sense, Slider, Ui, vec2,
+    self, Frame, Id, Margin, Panel, Rect, RichText, ScrollArea, Sense, Slider, TextureHandle, Ui,
+    vec2,
 };
 
 use crate::audio::{self, Audio, Channel, Control, HeadsetAudio, Microphone};
@@ -22,6 +25,7 @@ use crate::daemon::{
 };
 use crate::desk::{self, Desk, Item, Scene, Show, Tempo, effect_command};
 use crate::driver::{self, DriverState, GroupState, RepairOutcome, Setup};
+use crate::images::Source;
 use crate::keys::{KeyColors, Keyboard};
 use crate::lang::{fill, set as set_lang, t};
 use crate::pairing::{self, Headset};
@@ -351,6 +355,49 @@ fn variant_label(effect: Effect) -> (&'static str, &'static str) {
     }
 }
 
+#[cfg(test)]
+fn default_picture_loader() -> pictures::Loader {
+    Arc::new(|_| None)
+}
+
+#[cfg(not(test))]
+fn default_picture_loader() -> pictures::Loader {
+    Arc::new(crate::images::load)
+}
+
+fn device_source(device: &Device) -> Option<Source> {
+    device
+        .image_url
+        .as_ref()
+        .map(|url| Source::Url(url.clone()))
+}
+
+fn headset_source(headset: &Headset) -> Option<Source> {
+    headset.product.map(Source::Nari)
+}
+
+fn microphone_source(microphone: &Microphone) -> Option<Source> {
+    microphone.product.map(Source::Seiren)
+}
+
+fn picture_sources(
+    snapshot: Option<&Snapshot>,
+    headset: Option<&Headset>,
+    microphone: Option<&Microphone>,
+) -> Vec<Source> {
+    let mut sources = Vec::new();
+    if let Some(snapshot) = snapshot {
+        sources.extend(snapshot.devices.iter().filter_map(device_source));
+    }
+    if let Some(source) = headset.and_then(headset_source) {
+        sources.push(source);
+    }
+    if let Some(source) = microphone.and_then(microphone_source) {
+        sources.push(source);
+    }
+    sources
+}
+
 struct App {
     commands: Sender<Command>,
     updates: Receiver<Update>,
@@ -380,6 +427,9 @@ struct App {
     /// Testler komut çalıştırmadan sonucu belirleyebilsin diye; üretimde gerçek komutlar.
     run_repair: fn() -> RepairOutcome,
     run_join: fn() -> Result<(), String>,
+    pictures: pictures::Pictures,
+    /// Testler ağı kullanmadan resim verebilsin diye; üretimde `images::load`.
+    load_picture: pictures::Loader,
     page: Page,
     preferences: Preferences,
     tray_action: settings::Action,
@@ -435,6 +485,8 @@ impl App {
             join: JoinState::Idle,
             run_repair: driver::repair,
             run_join: driver::add_to_group,
+            pictures: pictures::Pictures::default(),
+            load_picture: default_picture_loader(),
             page: Page::Device,
             preferences,
             tray_action: settings::Action::Idle,
@@ -451,6 +503,13 @@ impl App {
             playing: None,
             window: None,
         }
+    }
+
+    fn picture(&self, source: Option<Source>) -> Option<TextureHandle> {
+        if !self.preferences.pictures {
+            return None;
+        }
+        self.pictures.texture(&source?)
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
@@ -594,6 +653,16 @@ impl eframe::App for App {
         self.receive_service_action();
         // Sayfalar hem duruma hem uygulamaya yazdığı için durum geçici olarak dışarı alınır.
         let mut state = self.state.take();
+        if self.preferences.pictures {
+            let snapshot = match &state {
+                Some(Ok(snapshot)) => Some(snapshot),
+                _ => None,
+            };
+            let sources =
+                picture_sources(snapshot, self.headset.as_ref(), self.microphone.as_ref());
+            let load = Arc::clone(&self.load_picture);
+            self.pictures.update(&ctx, &load, sources);
+        }
 
         Panel::left("rail")
             .exact_size(if ui.available_width() < 1000.0 {
@@ -745,7 +814,16 @@ impl App {
                 } else {
                     subtitle(device)
                 };
-                if rail_item(ui, selected, short_name(&device.name), &hint).clicked() {
+                let picture = self.picture(device_source(device));
+                if rail_item(
+                    ui,
+                    selected,
+                    short_name(&device.name),
+                    &hint,
+                    picture.as_ref(),
+                )
+                .clicked()
+                {
                     self.selected = Some(device.serial.clone());
                     self.page = Page::Device;
                 }
@@ -753,21 +831,42 @@ impl App {
             // Tek cihazda eşitlenecek bir şey yoktur.
             sync = (snapshot.devices.len() > 1).then_some(&mut snapshot.sync_effects);
         }
-        if let Some((title, hint)) = self
-            .headset
-            .as_ref()
-            .map(|headset| (short_name(&headset.name).to_owned(), headset_hint(headset)))
-            && rail_item(ui, self.page == Page::Headset, &title, &hint).clicked()
+        let headset_row = self.headset.as_ref().map(|headset| {
+            (
+                short_name(&headset.name).to_owned(),
+                headset_hint(headset),
+                self.picture(headset_source(headset)),
+            )
+        });
+        if let Some((title, hint, picture)) = headset_row
+            && rail_item(
+                ui,
+                self.page == Page::Headset,
+                &title,
+                &hint,
+                picture.as_ref(),
+            )
+            .clicked()
         {
             self.page = Page::Headset;
             self.audio_check = Instant::now();
         }
-        if let Some((title, hint)) = self.microphone.as_ref().map(|microphone| {
+        let microphone_row = self.microphone.as_ref().map(|microphone| {
             (
                 short_name(&microphone.name).to_owned(),
                 microphone_hint(microphone),
+                self.picture(microphone_source(microphone)),
             )
-        }) && rail_item(ui, self.page == Page::Microphone, &title, hint).clicked()
+        });
+        if let Some((title, hint, picture)) = microphone_row
+            && rail_item(
+                ui,
+                self.page == Page::Microphone,
+                &title,
+                hint,
+                picture.as_ref(),
+            )
+            .clicked()
         {
             self.page = Page::Microphone;
             self.audio_check = Instant::now();
@@ -779,6 +878,7 @@ impl App {
                 self.page == Page::Settings,
                 t("Ayarlar", "Settings"),
                 "",
+                None,
             )
             .clicked()
             {
@@ -1275,7 +1375,10 @@ impl App {
                 let Some(device) = selected_device(snapshot, self.selected.as_deref()) else {
                     return;
                 };
-                for command in performance::page(ui, device, &mut self.pair_choice) {
+                let picture = self.picture(device_source(device));
+                for command in
+                    performance::page(ui, device, &mut self.pair_choice, picture.as_ref())
+                {
                     self.queue(command);
                 }
             }
@@ -2110,6 +2213,36 @@ fn copy_command(ui: &mut Ui, command: &str) {
     });
 }
 
+/// Sayfa başlığı ve durumu; resim varsa sağ üstte yanlarında durur.
+fn page_header(ui: &mut Ui, title: &str, status: &str, picture: Option<&TextureHandle>) {
+    const GAP: f32 = 24.0;
+    const MIN_TEXT: f32 = 260.0;
+    // Kısa pencerede resim küçülür ki alttaki denetimler görünümde kalsın.
+    let max_height = (ui.ctx().content_rect().height() - 520.0).clamp(110.0, 180.0);
+    let shown = picture.and_then(|texture| {
+        let size = pictures::fit(texture, vec2(260.0, max_height));
+        (ui.available_width() >= size.x + GAP + MIN_TEXT).then_some((texture, size))
+    });
+    if let Some((texture, size)) = shown {
+        let text_width = ui.available_width() - size.x - GAP;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            ui.vertical(|ui| {
+                ui.set_width(text_width);
+                ui.label(RichText::new(title).font(theme::display(30.0)));
+                ui.add_space(8.0);
+                ui.label(RichText::new(status).color(theme::MUTED));
+            });
+            let (_, rect) = ui.allocate_space(size);
+            pictures::paint(ui, rect, texture, 12);
+        });
+    } else {
+        ui.label(RichText::new(title).font(theme::display(30.0)));
+        ui.add_space(8.0);
+        ui.label(RichText::new(status).color(theme::MUTED));
+    }
+}
+
 /// Cihaz sayfasıyla aynı düzen: üstte sönük klavye, altta açıklama.
 fn message_page(ui: &mut Ui, title: &str, body: &str, actions: impl FnOnce(&mut Ui)) {
     Panel::bottom("message")
@@ -2217,6 +2350,7 @@ impl App {
         };
         let title = short_name(&headset.name).to_owned();
         let status = headset_status(headset);
+        let picture = self.picture(headset_source(headset));
         let mut commands = Vec::new();
         let mut open_settings = false;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -2224,9 +2358,7 @@ impl App {
                 .inner_margin(Margin::symmetric(MARGIN, 20))
                 .show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(720.0));
-                    ui.label(RichText::new(title).font(theme::display(30.0)));
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(status).color(theme::MUTED));
+                    page_header(ui, &title, &status, picture.as_ref());
                     ui.add_space(22.0);
                     if let Some(audio) = self.audio.as_mut() {
                         audio_section(ui, Channel::Microphone, &mut audio.microphone, &mut commands);
@@ -2263,6 +2395,8 @@ impl App {
     }
 
     fn microphone_page(&mut self, ui: &mut Ui) {
+        let source = self.microphone.as_ref().and_then(microphone_source);
+        let picture = self.picture(source);
         let Some(microphone) = self.microphone.as_mut() else {
             return;
         };
@@ -2273,10 +2407,11 @@ impl App {
                 .inner_margin(Margin::symmetric(MARGIN, 20))
                 .show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(720.0));
-                    ui.label(RichText::new(title).font(theme::display(30.0)));
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(t("USB mikrofon", "USB microphone")).color(theme::MUTED),
+                    page_header(
+                        ui,
+                        &title,
+                        t("USB mikrofon", "USB microphone"),
+                        picture.as_ref(),
                     );
                     ui.add_space(22.0);
                     audio_section(ui, Channel::Seiren, &mut microphone.control, &mut commands);

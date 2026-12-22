@@ -3,10 +3,12 @@
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
-use eframe::egui::{Button, Frame, Label, Margin, RichText, ScrollArea, Slider, Ui, vec2};
+use eframe::egui::{
+    Button, Frame, Label, Margin, RichText, ScrollArea, Slider, TextureHandle, Ui, vec2,
+};
 
-use super::MARGIN;
 use super::widgets::{chip, chip_named, heading, hint, primary, slider};
+use super::{MARGIN, pictures};
 use crate::daemon::{
     Command, Device, Dpi, DpiStages, HYPER_POLLING_MICE, IDLE_MINUTES, LOW_BATTERY_PERCENT,
     MAX_DPI_STAGES, ProfileLed, Setting,
@@ -20,6 +22,7 @@ pub fn page(
     ui: &mut Ui,
     device: &mut Device,
     pair_choice: &mut HashMap<String, u16>,
+    picture: Option<&TextureHandle>,
 ) -> Vec<Command> {
     let mut commands = Vec::new();
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -27,7 +30,7 @@ pub fn page(
             .inner_margin(Margin::symmetric(MARGIN, 20))
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(720.0));
-                sections(ui, device, pair_choice, &mut commands);
+                sections(ui, device, pair_choice, &mut commands, picture);
             });
     });
     commands
@@ -38,6 +41,7 @@ fn sections(
     device: &mut Device,
     pair_choice: &mut HashMap<String, u16>,
     commands: &mut Vec<Command>,
+    picture: Option<&TextureHandle>,
 ) {
     let serial = device.serial.clone();
     let set = |setting| Command::Setting {
@@ -476,6 +480,13 @@ fn sections(
     }
 
     heading(ui, t("Bu cihaz", "About this device"));
+    if let Some(texture) = picture {
+        ui.add_space(8.0);
+        let size = pictures::fit(texture, vec2(ui.available_width(), 160.0));
+        let (_, rect) = ui.allocate_space(size);
+        pictures::paint(ui, rect, texture, 12);
+        ui.add_space(8.0);
+    }
     let selectable = |ui: &mut Ui, text: String| {
         ui.add(
             Label::new(RichText::new(text).color(theme::MUTED))

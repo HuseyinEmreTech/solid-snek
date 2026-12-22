@@ -6,6 +6,7 @@ use crate::daemon::{
     Setting, Settings,
 };
 use crate::driver::{Distro, DriverState, GroupState, RepairOutcome, Setup};
+use crate::images::{Picture, Source};
 use crate::lang::Language;
 
 const BLUE: Rgb = Rgb([0, 0, 255]);
@@ -61,7 +62,7 @@ fn cobra() -> Device {
         layout: None,
         keys: None,
         frames: true,
-        image_url: None,
+        image_url: Some("https://example.test/mouse.png".into()),
         vid_pid: None,
         driver_version: None,
         logo_active: None,
@@ -100,7 +101,7 @@ fn blackwidow() -> Device {
         layout: Some("tr_TR".into()),
         keys: Some(KeyColors::rainbow((8, 23))),
         frames: true,
-        image_url: None,
+        image_url: Some("https://example.test/keyboard.png".into()),
         vid_pid: None,
         driver_version: None,
         logo_active: None,
@@ -145,19 +146,35 @@ impl Bench {
     }
 
     fn from_update(update: Update, size: [f32; 2]) -> Self {
+        Self::from_update_with(
+            update,
+            size,
+            Preferences::default(),
+            default_picture_loader(),
+        )
+    }
+
+    fn from_update_with(
+        update: Update,
+        size: [f32; 2],
+        preferences: Preferences,
+        load_picture: pictures::Loader,
+    ) -> Self {
         let (command_tx, commands) = channel();
         let (updates, update_rx) = channel();
         let (stream, shows) = channel();
         updates.send(update).unwrap();
-        let mut harness = Harness::builder().with_size(size).build_eframe(|cc| {
-            App::new(
+        let mut harness = Harness::builder().with_size(size).build_eframe(move |cc| {
+            let mut app = App::new(
                 &cc.egui_ctx,
                 command_tx,
                 update_rx,
                 stream,
                 false,
-                Preferences::default(),
-            )
+                preferences,
+            );
+            app.load_picture = load_picture;
+            app
         });
         harness.run();
         Self {
@@ -245,6 +262,7 @@ fn microphone() -> Microphone {
             muted: false,
             volume: 100,
         },
+        product: Some(0x056A),
     }
 }
 
@@ -284,6 +302,7 @@ fn update(state: Result<Snapshot, Trouble>, commands: usize) -> Update {
                 percent: Some(50.0),
                 charging: false,
             }),
+            product: Some(0x051E),
         }),
         audio: Some(all_audio()),
         host: Host::Present,
@@ -1292,6 +1311,11 @@ fn settings_controls_save_preferences() {
     bench
         .harness
         .get_by_label(t("Gösterilecek cihazlar", "Devices to show"));
+    bench
+        .harness
+        .get_by_label("Cobra Pro (Wireless)")
+        .scroll_to_me();
+    bench.harness.run();
     bench.click("Cobra Pro (Wireless)");
     assert_eq!(saved(&bench).hidden, ["PM1"]);
     bench.click("Cobra Pro (Wireless)");
@@ -1356,6 +1380,7 @@ fn headset_hints_report_battery_charging_off_and_unknown() {
     let headset = |battery| Headset {
         name: "Razer Nari Essential".into(),
         battery,
+        product: None,
     };
     let half = Battery {
         percent: Some(50.0),
@@ -1434,7 +1459,7 @@ fn background_plays_only_when_enabled_unattended_and_moving() {
 fn setup_bench(setup: Setup, repair: RepairState, join: JoinState, size: [f32; 2]) -> Bench {
     let mut update = update(Err(Trouble::NoDaemon), 0);
     update.setup = Some(setup);
-    let mut bench = Bench::from_update(update, size);
+    let mut bench = Bench::from_update_with(update, size, Preferences::default(), fake_loader());
     bench.harness.state_mut().repair = repair;
     bench.harness.state_mut().join = join;
     if matches!(bench.harness.state().repair, RepairState::Running(_)) {
@@ -1493,6 +1518,7 @@ fn argb() -> Device {
     device.keys = None;
     device.layout = None;
     device.zones = vec![zone(Zone::Main, &effects, Effect::Static)];
+    device.image_url = Some("https://example.test/device.png".into());
     device.channels = Some(Channels {
         count: 2,
         entries: vec![
@@ -1949,6 +1975,188 @@ fn restarting_the_service_is_explicit_and_shows_a_spinner() {
     assert!(bench.sent().contains(&Command::Refresh));
 }
 
+fn fake_picture(width: usize, height: usize, tint: [u8; 3]) -> Picture {
+    let mut rgba = vec![0; width * height * 4];
+    let radius = (width.min(height) as f32 * 0.18).max(4.0);
+    let margin = (width.min(height) as f32 * 0.06).max(2.0);
+    let (w, h) = (width as f32, height as f32);
+    for y in 0..height {
+        for x in 0..width {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let qx = (px - w / 2.0).abs() - (w / 2.0 - margin - radius);
+            let qy = (py - h / 2.0).abs() - (h / 2.0 - margin - radius);
+            let distance = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+            if distance > 0.0 {
+                continue;
+            }
+            let shade = 0.7 + 0.3 * (px / w);
+            let index = (y * width + x) * 4;
+            rgba[index] = (f32::from(tint[0]) * shade) as u8;
+            rgba[index + 1] = (f32::from(tint[1]) * shade) as u8;
+            rgba[index + 2] = (f32::from(tint[2]) * shade) as u8;
+            rgba[index + 3] = 255;
+        }
+    }
+    Picture {
+        width,
+        height,
+        rgba,
+    }
+}
+
+fn fake_loader() -> pictures::Loader {
+    Arc::new(|source| match source {
+        Source::Url(url) if url.contains("keyboard") => Some(fake_picture(300, 100, [220, 60, 90])),
+        Source::Url(url) if url.contains("mouse") => Some(fake_picture(90, 210, [60, 130, 220])),
+        Source::Url(_) => Some(fake_picture(210, 140, [70, 180, 110])),
+        Source::Nari(_) => Some(fake_picture(190, 190, [240, 150, 50])),
+        Source::Seiren(_) => Some(fake_picture(190, 190, [50, 180, 190])),
+    })
+}
+
+fn wait_for_pictures(bench: &mut Bench) {
+    for _ in 0..2000 {
+        bench.harness.step();
+        if !bench.harness.state().pictures.loading() {
+            bench.harness.run_steps(2);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("pictures did not finish loading");
+}
+
+fn picture_bench(state: Result<Snapshot, Trouble>) -> Bench {
+    picture_bench_sized(state, [1180.0, 782.0])
+}
+
+fn picture_bench_sized(state: Result<Snapshot, Trouble>, size: [f32; 2]) -> Bench {
+    Bench::from_update_with(
+        update(state, 0),
+        size,
+        Preferences::default(),
+        fake_loader(),
+    )
+}
+
+#[test]
+fn each_picture_is_requested_once_and_shown_after_loading() {
+    let requested = Arc::new(std::sync::Mutex::new(Vec::<Source>::new()));
+    let seen = Arc::clone(&requested);
+    let loader: pictures::Loader = Arc::new(move |source| {
+        seen.lock().unwrap().push(source.clone());
+        Some(fake_picture(40, 30, [200, 80, 60]))
+    });
+    let mut bench = Bench::from_update_with(
+        update(with(vec![blackwidow(), cobra()]), 0),
+        [1180.0, 782.0],
+        Preferences::default(),
+        loader,
+    );
+    wait_for_pictures(&mut bench);
+    bench.harness.run_steps(3);
+    let sources = [
+        Source::Url("https://example.test/keyboard.png".into()),
+        Source::Url("https://example.test/mouse.png".into()),
+        Source::Nari(0x051E),
+        Source::Seiren(0x056A),
+    ];
+    let calls = requested.lock().unwrap();
+    for source in &sources {
+        assert_eq!(
+            calls.iter().filter(|call| *call == source).count(),
+            1,
+            "{source:?}"
+        );
+        assert!(bench.harness.state().pictures.texture(source).is_some());
+    }
+    assert_eq!(calls.len(), sources.len());
+}
+
+#[test]
+fn a_picture_texture_appears_only_after_the_loader_answers() {
+    let (release_tx, release_rx) = channel();
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let loader: pictures::Loader = Arc::new(move |_| {
+        let _ = release_rx.lock().unwrap().recv();
+        Some(fake_picture(40, 30, [80, 160, 200]))
+    });
+    let mut state = update(with(vec![blackwidow()]), 0);
+    state.headset = None;
+    state.audio = Some(Audio::default());
+    let mut bench = Bench::from_update_with(state, [1180.0, 782.0], Preferences::default(), loader);
+    bench.harness.step();
+    let source = Source::Url("https://example.test/keyboard.png".into());
+    assert!(bench.harness.state().pictures.texture(&source).is_none());
+    assert!(bench.harness.state().pictures.loading());
+    release_tx.send(()).unwrap();
+    for _ in 0..2000 {
+        bench.harness.step();
+        if bench.harness.state().pictures.texture(&source).is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(bench.harness.state().pictures.texture(&source).is_some());
+}
+
+#[test]
+fn pictures_are_neither_requested_nor_shown_when_turned_off() {
+    let requested = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&requested);
+    let loader: pictures::Loader = Arc::new(move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(fake_picture(40, 30, [120, 120, 200]))
+    });
+    let preferences = Preferences {
+        pictures: false,
+        ..Preferences::default()
+    };
+    let mut bench = Bench::from_update_with(
+        update(with(vec![blackwidow(), cobra()]), 0),
+        [1180.0, 782.0],
+        preferences,
+        loader,
+    );
+    bench.harness.run_steps(3);
+    std::thread::sleep(Duration::from_millis(20));
+    bench.harness.run_steps(3);
+    assert_eq!(requested.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let source = Source::Url("https://example.test/keyboard.png".into());
+    assert!(bench.harness.state().pictures.texture(&source).is_none());
+    assert!(!bench.harness.state().pictures.loading());
+    assert!(bench.harness.state().picture(Some(source)).is_none());
+}
+
+#[test]
+fn rail_labels_do_not_change_when_pictures_are_shown() {
+    let mut bench = Bench::from_update_with(
+        update(with(vec![blackwidow(), cobra()]), 0),
+        [1180.0, 782.0],
+        Preferences::default(),
+        fake_loader(),
+    );
+    wait_for_pictures(&mut bench);
+    bench
+        .harness
+        .get_by_label(&format!("BlackWidow V4, {}", t("Sabit", "Static")));
+    let mouse = format!(
+        "Cobra Pro (Wireless), {}",
+        fill(t("Pil {}", "Battery {}"), &[&percent_text(48.0)])
+    );
+    bench.harness.get_by_label(&mouse);
+    let headset = format!(
+        "Nari Essential, {}",
+        fill(t("Pil {}", "Battery {}"), &[&percent_text(50.0)])
+    );
+    bench.harness.get_by_label(&headset);
+    bench
+        .harness
+        .get_by_label(&format!("Seiren V3 Mini, {}", t("Açık", "On")));
+    bench.harness.get_by_label(t("Ayarlar", "Settings"));
+}
+
 /// Görünümü elle kontrol etmek için: `cargo test screenshots -- --ignored`
 /// Başka dil için başına `SNEK_TEST_LANG=ar` (ya da `hi`, `bn`, `zh`, `ru` …) eklenir.
 #[test]
@@ -1964,7 +2172,7 @@ fn screenshots() {
     let dir = std::path::Path::new(".impeccable/review").join(code);
     std::fs::create_dir_all(&dir).unwrap();
     let shot = |bench: &mut Bench, name: &str| {
-        bench.harness.run();
+        wait_for_pictures(bench);
         let image = bench.harness.render().unwrap();
         image.save(dir.join(name).with_extension("png")).unwrap();
     };
@@ -1978,14 +2186,14 @@ fn screenshots() {
         device.zones[0].current = Some(Effect::Wave);
         device
     };
-    let mut bench = Bench::new(with(vec![wave(), cobra()]));
+    let mut bench = picture_bench(with(vec![wave(), cobra()]));
     shot(&mut bench, "desk-wave");
     bench.click(t("Sekme", "Bounce"));
     shot(&mut bench, "desk-bounce");
     bench.click(t("Uzaklaştır", "Zoom out"));
     bench.click(t("Uzaklaştır", "Zoom out"));
     shot(&mut bench, "desk-far");
-    let mut bench = Bench::new(with(vec![wave()]));
+    let mut bench = picture_bench(with(vec![wave()]));
     shot(&mut bench, "keyboard-alone");
     bench.click(t("Yıldız", "Starlight"));
     bench.click(t("İki renk", "Two colors"));
@@ -1996,7 +2204,7 @@ fn screenshots() {
     bench.click(t("Performans", "Performance"));
     shot(&mut bench, "keyboard-performance");
 
-    let mut bench = Bench::new(with(vec![cobra()]));
+    let mut bench = picture_bench(with(vec![cobra()]));
     shot(&mut bench, "mouse-light");
     bench.click(t("Performans", "Performance"));
     shot(&mut bench, "mouse-performance");
@@ -2009,7 +2217,7 @@ fn screenshots() {
     bench.updates.send(no_audio).unwrap();
     bench.harness.run();
     shot(&mut bench, "headset-no-sound-device");
-    let mut bench = Bench::new(with(vec![cobra()]));
+    let mut bench = picture_bench(with(vec![cobra()]));
     bench.click_microphone();
     shot(&mut bench, "microphone");
     bench.click_settings();
@@ -2017,11 +2225,11 @@ fn screenshots() {
 
     let mut dark = cobra();
     dark.zones[0].brightness = Some(0.0);
-    let mut bench = Bench::new(with(vec![dark]));
+    let mut bench = picture_bench(with(vec![dark]));
     shot(&mut bench, "mouse-brightness-zero");
 
     for (suffix, size) in [("", [1180.0, 782.0]), ("-small-window", [900.0, 642.0])] {
-        let mut bench = Bench::sized(with(vec![many_features()]), size);
+        let mut bench = picture_bench_sized(with(vec![many_features()]), size);
         shot(&mut bench, &format!("many-controls-light{suffix}"));
         bench.click(t("Performans", "Performance"));
         shot(&mut bench, &format!("many-controls{suffix}"));
@@ -2032,11 +2240,11 @@ fn screenshots() {
         bench.harness.run();
         shot(&mut bench, &format!("many-controls-bottom{suffix}"));
 
-        let mut bench = Bench::sized(with(vec![charging_pad()]), size);
+        let mut bench = picture_bench_sized(with(vec![charging_pad()]), size);
         bench.click(t("Şarj oluyor", "Charging"));
         shot(&mut bench, &format!("charging-dock{suffix}"));
 
-        let mut bench = Bench::sized(with(vec![argb()]), size);
+        let mut bench = picture_bench_sized(with(vec![argb()]), size);
         bench.click(t("Performans", "Performance"));
         shot(&mut bench, &format!("argb-controller{suffix}"));
 
@@ -2050,12 +2258,13 @@ fn screenshots() {
                 devices_off_on_shutdown: false,
             },
         });
-        let mut bench = Bench::from_update(update, size);
+        let mut bench =
+            Bench::from_update_with(update, size, Preferences::default(), fake_loader());
         bench.click_settings();
         shot(&mut bench, &format!("settings-service{suffix}"));
     }
 
-    let mut bench = Bench::sized(with(vec![wave(), cobra()]), [900.0, 642.0]);
+    let mut bench = picture_bench_sized(with(vec![wave(), cobra()]), [900.0, 642.0]);
     shot(&mut bench, "desk-small-window");
     bench.click_headset();
     shot(&mut bench, "headset-small-window");
@@ -2063,11 +2272,11 @@ fn screenshots() {
     shot(&mut bench, "microphone-small-window");
     bench.click_settings();
     shot(&mut bench, "settings-small-window");
-    let mut bench = Bench::sized(with(vec![wave(), cobra()]), [1720.0, 1000.0]);
+    let mut bench = picture_bench_sized(with(vec![wave(), cobra()]), [1720.0, 1000.0]);
     shot(&mut bench, "desk-large-window");
-    let mut bench = Bench::new(Err(Trouble::NoDaemon));
+    let mut bench = picture_bench(Err(Trouble::NoDaemon));
     shot(&mut bench, "no-daemon");
-    let mut bench = Bench::new(with(Vec::new()));
+    let mut bench = picture_bench(with(Vec::new()));
     shot(&mut bench, "no-device");
 
     for (suffix, size) in [("", [1180.0, 760.0]), ("-small-window", [900.0, 620.0])] {

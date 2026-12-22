@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::keys::{config_dir, show, write_file};
 use crate::lang::{Language, t};
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub tray: bool,
@@ -18,6 +18,20 @@ pub struct Preferences {
     pub language: Option<Language>,
     /// Pencere kapalıyken ortak ışığı sürdür.
     pub background: bool,
+    /// Cihaz resimlerini göster.
+    pub pictures: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            tray: false,
+            hidden: Vec::new(),
+            language: None,
+            background: false,
+            pictures: true,
+        }
+    }
 }
 
 impl Preferences {
@@ -55,12 +69,20 @@ mod tests {
     }
 
     #[test]
+    fn old_settings_without_pictures_default_to_showing_them() {
+        let preferences = Preferences::parse("tray = true\nbackground = false\n");
+        assert!(preferences.tray);
+        assert!(preferences.pictures);
+    }
+
+    #[test]
     fn preferences_round_trip_through_toml() {
         let preferences = Preferences {
             tray: true,
             hidden: vec!["nari".into(), "PM1".into()],
             language: Some(Language::Russian),
             background: true,
+            pictures: false,
         };
         assert_eq!(
             Preferences::parse(&toml::to_string(&preferences).unwrap()),

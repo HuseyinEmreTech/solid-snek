@@ -33,7 +33,7 @@ pub struct Picture {
 }
 
 /// `Url`: OpenRazer'ın verdiği adres; `Nari`/`Seiren`: USB ürün kimliği.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
     Url(String),
     Nari(u32),

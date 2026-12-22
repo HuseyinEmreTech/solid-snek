@@ -858,6 +858,7 @@ mod tests {
                     percent: Some(20.0),
                     charging: true,
                 }),
+                product: None,
             }),
         };
         let view = View::new(&readings, &[], true);

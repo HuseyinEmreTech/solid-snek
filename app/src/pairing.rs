@@ -35,6 +35,8 @@ pub struct Headset {
     pub name: String,
     /// None: kulaklık kapalı.
     pub battery: Option<Battery>,
+    /// USB ürün kimliği; okunamadıysa `None`.
+    pub product: Option<u32>,
 }
 
 struct HidNode {
@@ -42,6 +44,7 @@ struct HidNode {
     /// Rapor numarası dahil bayt sayısı.
     report_len: usize,
     name: Option<String>,
+    product: u32,
 }
 
 /// Alıcı takılı, kulaklık da USB kablosuyla bağlı ve açık olmalı. Yaklaşık 6 saniye sürer.
@@ -82,6 +85,11 @@ pub fn headset_status() -> Option<Headset> {
                 percent: None,
                 charging: false,
             }),
+            // Okuma yarım kaldıysa hangi model olduğunu düğümden yine oku.
+            product: find_node(Path::new("/sys/class/hidraw"), &DONGLES)
+                .ok()
+                .flatten()
+                .map(|node| node.product),
         }),
     }
 }
@@ -114,7 +122,11 @@ pub fn headset() -> Result<Option<Headset>> {
             break;
         }
     }
-    Ok(Some(Headset { name, battery }))
+    Ok(Some(Headset {
+        name,
+        battery,
+        product: Some(node.product),
+    }))
 }
 
 fn parse_battery(report: &[u8]) -> Option<Battery> {
@@ -139,9 +151,10 @@ fn find_node(sysfs: &Path, products: &[u32]) -> Result<Option<HidNode>> {
         ) else {
             continue;
         };
-        let matches = parse_hid_id(&uevent)
-            .is_some_and(|(vendor, product)| vendor == RAZER_VENDOR && products.contains(&product));
-        if !matches {
+        let Some((vendor, product)) = parse_hid_id(&uevent) else {
+            continue;
+        };
+        if vendor != RAZER_VENDOR || !products.contains(&product) {
             continue;
         }
         if let Some(report_len) = feature_report_len(&descriptor, REPORT_ID) {
@@ -149,6 +162,7 @@ fn find_node(sysfs: &Path, products: &[u32]) -> Result<Option<HidNode>> {
                 path: Path::new("/dev").join(entry.file_name()),
                 report_len,
                 name: parse_hid_name(&uevent),
+                product,
             }));
         }
     }
@@ -347,6 +361,29 @@ mod tests {
         stale.resize(64, 0);
         assert_eq!(parse_battery(&stale), None);
         assert_eq!(parse_battery(&[0xFF, 0x0F, 0x05]), None);
+    }
+
+    #[test]
+    fn find_node_reads_the_nari_product_id() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "solid-snek-pairing-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let device = root.join("hidraw7/device");
+        fs::create_dir_all(&device).unwrap();
+        fs::write(
+            device.join("uevent"),
+            "HID_ID=0003:00001532:0000051E\nHID_NAME=Razer Razer Nari Essential\n",
+        )
+        .unwrap();
+        fs::write(device.join("report_descriptor"), bytes(ESSENTIAL_TAIL)).unwrap();
+        let node = find_node(&root, &DONGLES).unwrap().unwrap();
+        assert_eq!(node.product, 0x051E);
+        assert_eq!(node.name.as_deref(), Some("Razer Nari Essential"));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
