@@ -11,6 +11,7 @@ mod preview;
 mod remap;
 mod theme;
 mod tray;
+mod tray_icon;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
