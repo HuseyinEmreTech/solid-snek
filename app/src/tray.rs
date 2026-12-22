@@ -322,6 +322,10 @@ pub fn run() -> Result<()> {
     let mut snapshot: Option<Snapshot> = None;
     let mut next_light = Instant::now();
     loop {
+        // Oturum kapanınca bağlantı kopar; yeni oturumun süreciyle birlikte ışık göndermesin.
+        if !background_running(&connection) {
+            return Ok(());
+        }
         let preferences = Preferences::load();
         crate::lang::set(preferences.language);
         if !preferences.tray && !preferences.background {

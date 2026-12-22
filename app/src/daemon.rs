@@ -201,6 +201,18 @@ impl Effect {
         })
     }
 
+    /// Bölgenin gösterebildiği en yakın efekt.
+    fn closest(self, supported: &[Self]) -> Option<Self> {
+        let fallback = if self.color_count() > 0 {
+            Self::Static
+        } else {
+            Self::Spectrum
+        };
+        [self, fallback]
+            .into_iter()
+            .find(|effect| supported.contains(effect))
+    }
+
     fn interface(self, zone: Zone) -> &'static str {
         match self {
             Self::Ripple | Self::RippleRandom => "razer.device.lighting.custom",
@@ -708,6 +720,9 @@ impl Client {
                 // kalkar. Takılı olmayan klavye kendi renklerini korur.
                 let synced: bool = self.call(ROOT_PATH, "razer.devices", "getSyncEffects", &())?;
                 let changed = if synced {
+                    if *zone == Zone::Main {
+                        self.match_lights(serial, *effect, *args)?;
+                    }
                     self.serials()?
                 } else {
                     vec![serial.clone()]
@@ -740,7 +755,8 @@ impl Client {
             }
             Command::Setting { serial, setting } => self.set(&device_path(serial), setting),
             Command::SyncEffects(enabled) => {
-                self.call(ROOT_PATH, "razer.devices", "syncEffects", enabled)
+                self.set_sync(*enabled)?;
+                if *enabled { self.sync_now() } else { Ok(()) }
             }
             Command::Keys { serial, colors } => self.set_keys(serial, colors),
             Command::SaveDesk(desk) => desk.save(),
@@ -748,6 +764,54 @@ impl Client {
             Command::RefreshHeadset => Ok(()),
             Command::StartDaemon => start_daemon(),
         }
+    }
+
+    fn set_sync(&self, enabled: bool) -> Result<()> {
+        self.call(ROOT_PATH, "razer.devices", "syncEffects", &enabled)
+    }
+
+    /// Eşitleme açılınca klavyenin ışığı hemen ötekilere geçer; servis bunu kendisi yapmaz.
+    fn sync_now(&self) -> Result<()> {
+        let devices = self.snapshot()?.devices;
+        let source = devices
+            .iter()
+            .find(|device| device.kind == "keyboard")
+            .or(devices.first());
+        // Elle boyanan tuşlar yalnızca klavyeye aittir.
+        let Some(source) =
+            source.filter(|device| device.keys.as_ref().is_none_or(|keys| !keys.active))
+        else {
+            return Ok(());
+        };
+        match source.zones.iter().find(|state| state.zone == Zone::Main) {
+            Some(state) if state.current.is_some() => {
+                self.run(&crate::desk::effect_command(&source.serial, state))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Servis yalnızca "tüm cihaz" ışığını eşitler. Logo ve tekerlek eski efektinde kalır, cihaz
+    /// yeniden bağlanınca da o geri gelirdi; bu yüzden her bölgeye ayrıca yazılır.
+    fn match_lights(&self, source: &str, effect: Effect, args: EffectArgs) -> Result<()> {
+        let serials = self.serials()?;
+        // Açık kalırsa farenin yedek efekti klavyeye geri gider.
+        self.set_sync(false)?;
+        for serial in &serials {
+            let Ok(caps) = self.capabilities(serial, &device_path(serial)) else {
+                continue;
+            };
+            for zone in Zone::ALL {
+                if serial == source && zone == Zone::Main {
+                    continue;
+                }
+                if let Some(effect) = effect.closest(&caps.effects(zone)) {
+                    // Uyuyan cihaz ötekileri engellemesin.
+                    self.set_effect(serial, zone, effect, args).ok();
+                }
+            }
+        }
+        self.set_sync(true)
     }
 
     /// Geçici ışık karesi. Cihaz kare kipine `apply` ile geçer, kayıtlı efekti değişmez.
@@ -962,6 +1026,21 @@ mod tests {
             keys: None,
             frames: false,
         }
+    }
+
+    #[test]
+    fn a_zone_without_the_effect_gets_the_closest_one() {
+        let logo = [Effect::None, Effect::Static, Effect::Spectrum, Effect::Wave];
+        for (wanted, shown) in [
+            (Effect::Wave, Effect::Wave),
+            (Effect::None, Effect::None),
+            (Effect::StarlightDual, Effect::Static),
+            (Effect::Reactive, Effect::Static),
+            (Effect::Wheel, Effect::Spectrum),
+        ] {
+            assert_eq!(wanted.closest(&logo), Some(shown));
+        }
+        assert_eq!(Effect::Wave.closest(&[]), None);
     }
 
     #[test]
