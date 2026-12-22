@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use zbus::blocking::Connection;
 use zbus::zvariant::{DynamicType, OwnedValue};
 
+use crate::desk::Desk;
 use crate::keys::{KeyColors, Store};
 use crate::lang::t;
 
@@ -322,6 +323,8 @@ pub struct Device {
     pub layout: Option<String>,
     /// Yalnızca tuş tuş renk verilebilen klavyelerde doludur.
     pub keys: Option<KeyColors>,
+    /// Işıkları kare kare gönderilebiliyor mu.
+    pub frames: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -358,6 +361,7 @@ pub enum Command {
         serial: String,
         colors: KeyColors,
     },
+    SaveDesk(Desk),
     StartDaemon,
 }
 
@@ -496,6 +500,7 @@ impl Client {
         Ok(Device {
             layout: self.read(&path, &caps, MISC, "getKeyboardLayout"),
             keys: self.keys(&path, &caps, &serial, &name),
+            frames: caps.has(CHROMA, "setKeyRow"),
             name,
             kind: self.call(&path, MISC, "getDeviceType", &())?,
             firmware: self.call(&path, MISC, "getFirmware", &()).ok(),
@@ -667,8 +672,19 @@ impl Client {
                 self.call(ROOT_PATH, "razer.devices", "syncEffects", enabled)
             }
             Command::Keys { serial, colors } => self.set_keys(serial, colors),
+            Command::SaveDesk(desk) => desk.save(),
             Command::StartDaemon => start_daemon(),
         }
+    }
+
+    /// Geçici ışık karesi. Cihaz kare kipine `apply` ile geçer, kayıtlı efekti değişmez.
+    pub fn frame(&self, serial: &str, rows: &Vec<u8>, apply: bool) -> Result<()> {
+        let path = device_path(serial);
+        self.call::<_, ()>(&path, CHROMA, "setKeyRow", rows)?;
+        if apply {
+            self.call::<_, ()>(&path, CHROMA, "setCustom", &())?;
+        }
+        Ok(())
     }
 
     fn set_keys(&self, serial: &str, colors: &KeyColors) -> Result<()> {
@@ -871,6 +887,7 @@ mod tests {
             zones: Vec::new(),
             layout: None,
             keys: None,
+            frames: false,
         }
     }
 

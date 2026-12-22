@@ -14,6 +14,8 @@ use crate::daemon::{Device, Effect, EffectArgs, Rgb, Zone, ZoneState};
 use crate::keys::{KeyColors, Keyboard};
 use crate::theme;
 
+/// Seken ışığın bir uçtan ötekine varma süresi.
+const CROSSING_SECONDS: f32 = 1.8;
 /// Hareketli olmayan örneklerin durduğu an; bütün efektler burada tanınır görünür.
 const STILL: f32 = 2.9;
 /// Bakır çubukların bir tekrarındaki parlaklıklar.
@@ -23,7 +25,33 @@ const COPPER: [f32; 6] = [0.42, 0.7, 1.0, 0.86, 0.6, 0.34];
 pub enum Pattern<'a> {
     Effect(Effect, EffectArgs),
     Keys(&'a KeyColors),
+    /// Cihazdan cihaza gidip kenarlardan dönen ışık.
+    Bounce(Rgb, Track),
 }
+
+/// Seken ışığın yolu: `Light::area` uzayında yön ve yolun iki ucu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Track {
+    pub axis: Vec2,
+    pub from: f32,
+    pub to: f32,
+}
+
+impl Track {
+    pub const ACROSS: Self = Self {
+        axis: vec2(1.0, 0.0),
+        from: 0.0,
+        to: 1.0,
+    };
+}
+
+/// Tek başına duran cihaz bütün efekti kaplar.
+pub const WHOLE: Rect = Rect {
+    min: Pos2::ZERO,
+    max: pos2(1.0, 1.0),
+};
+/// Efekt uzayının eni boyuna oranı.
+pub const ASPECT: f32 = 2.4;
 
 #[derive(Clone, Copy)]
 pub struct Light<'a> {
@@ -32,6 +60,8 @@ pub struct Light<'a> {
     pub brightness: f32,
     /// Saniye; `None` hareketsiz örnektir.
     pub time: Option<f32>,
+    /// Cihazın efekt içinde kapladığı yer; yan yana cihazlar efekti böyle paylaşır.
+    pub area: Rect,
 }
 
 impl<'a> Light<'a> {
@@ -46,6 +76,7 @@ impl<'a> Light<'a> {
                 .brightness
                 .map_or(1.0, |percent| percent as f32 / 100.0),
             time,
+            area: WHOLE,
         }
     }
 
@@ -58,11 +89,14 @@ impl<'a> Light<'a> {
 
     /// `x` ve `y` cihaz üzerinde 0-1 arası konum, `cell` ise tuşun ışık adresidir.
     pub fn at(&self, x: f32, y: f32, cell: (usize, usize)) -> Color32 {
+        let Pos2 { x, y } = self.area.lerp_inside(vec2(x, y));
+        let time = self.time.unwrap_or(STILL);
         let color = match self.pattern {
+            Pattern::Bounce(color, track) => scale(linear(color), bounce(track, x, y, time)),
             Pattern::Keys(keys) => linear(keys.at(cell.0, cell.1)),
             Pattern::Effect(effect, args) => {
                 let seed = (cell.0 * 31 + cell.1) as u32;
-                simulate(effect, args, x, y, seed, self.time.unwrap_or(STILL))
+                simulate(effect, args, x, y, seed, time)
             }
         };
         self.dim(color)
@@ -121,7 +155,7 @@ fn simulate(effect: Effect, args: EffectArgs, x: f32, y: f32, seed: u32, time: f
         Effect::Wave => rainbow(x * 0.9 - forward * time * 0.25),
         Effect::Wheel => {
             // Klavye enine uzun olduğu için açı basıklaştırılmadan hesaplanır.
-            let angle = (y - 0.5).atan2((x - 0.5) * 2.4);
+            let angle = (y - 0.5).atan2((x - 0.5) * ASPECT);
             rainbow(angle / TAU - forward * time * 0.25)
         }
         Effect::BreathSingle | Effect::BreathDual | Effect::BreathRandom => {
@@ -156,7 +190,7 @@ fn simulate(effect: Effect, args: EffectArgs, x: f32, y: f32, seed: u32, time: f
             let press = time / 1.6;
             let cycle = press.floor() as u32;
             let center = (0.2 + noise(cycle) * 0.6, 0.25 + noise(cycle + 99) * 0.5);
-            let distance = (x - center.0).hypot((y - center.1) / 2.4);
+            let distance = (x - center.0).hypot((y - center.1) / ASPECT);
             let ring = 1.0 - ((distance - press.fract() * 0.75) / 0.09).abs();
             let color = match effect {
                 Effect::Ripple => first,
@@ -165,6 +199,21 @@ fn simulate(effect: Effect, args: EffectArgs, x: f32, y: f32, seed: u32, time: f
             scale(color, ring.max(0.0) * (1.0 - press.fract() * 0.6))
         }
     }
+}
+
+/// Işığın `x`, `y` noktasındaki parlaklığı: geçerken parlar, ardında sönen bir iz bırakır.
+fn bounce(track: Track, x: f32, y: f32, time: f32) -> f32 {
+    const EDGE: f32 = 0.05;
+    const TRAIL: f32 = 0.11;
+    let along = vec2(x, (y - 0.5) / ASPECT).dot(track.axis);
+    let place = ((along - track.from) / (track.to - track.from)).clamp(0.0, 1.0);
+    // Gidiş 0-1, dönüş 1-2: ışık her noktadan bir turda iki kez geçer.
+    let turn = time / CROSSING_SECONDS;
+    let passes = [place, 2.0 - place];
+    let nearest = |gaps: [f32; 2]| gaps[0].rem_euclid(2.0).min(gaps[1].rem_euclid(2.0));
+    let passed = nearest(passes.map(|pass| turn - pass));
+    let coming = nearest(passes.map(|pass| pass - turn));
+    (-passed / TRAIL).exp().max(1.0 - coming / EDGE)
 }
 
 /// Her ışığın kendi temposu: kaçıncı turda ve turun neresinde (0-1) olduğu.
@@ -184,6 +233,7 @@ pub fn raster_tile(painter: &Painter, rect: Rect, light: &Light<'_>, ground: Col
     let (keys, soft) = match light.pattern {
         // Tek tek tuşları gösteren efektler: karo tuşlara bölünür, gölge hafifler.
         Pattern::Keys(_) => (Some(8.0), true),
+        Pattern::Bounce(..) => (None, true),
         Pattern::Effect(effect, _) => match effect {
             Effect::Starlight
             | Effect::StarlightSingle
@@ -247,6 +297,11 @@ fn tile_color(light: &Light<'_>, x: f32, y: f32) -> Color32 {
         ..*light
     };
     let row = (y * 6.0) as usize;
+    if let Pattern::Bounce(..) = light.pattern {
+        // Bir gidiş geliş aşağı doğru akar: seken ışık zikzak çizer.
+        let start = if light.time.is_some() { time } else { 0.0 };
+        return at_time(start + y * 2.0 * CROSSING_SECONDS).at(x, 0.5, (0, 0));
+    }
     let Pattern::Effect(effect, args) = light.pattern else {
         return light.at(x, y, (row, 1 + (x * 22.0) as usize));
     };
@@ -325,6 +380,9 @@ pub struct KeyboardArea {
     pub underglow: Rect,
 }
 
+/// Bundan küçük tuşta yazı okunmaz, çizilmez.
+const MIN_LEGEND_UNIT: f32 = 20.0;
+
 pub fn keyboard(
     painter: &Painter,
     area: Rect,
@@ -385,6 +443,9 @@ pub fn keyboard(
                 unit * 0.36
             };
             let legend = blend(theme::KEY_LEGEND, color);
+            if unit < MIN_LEGEND_UNIT {
+                return rect;
+            }
             // Renk dizgiye katılırsa her karede bütün yazılar baştan dizilir.
             let galley = painter.layout_no_wrap(
                 key.label.to_owned(),
@@ -425,14 +486,15 @@ fn blend(dark: Color32, light: Color32) -> Color32 {
     )
 }
 
-/// Üstten görünen, belli bir modele benzemeyen fare.
+/// Çizilen farenin eni boyuna oranı.
+pub const MOUSE_ASPECT: f32 = 0.56;
+
+/// Her parçası kendi ışığını gösteren fare.
 pub fn mouse(painter: &Painter, area: Rect, device: &Device, selected: Zone, time: Option<f32>) {
-    let height = (area.height() * 0.92).min(area.width() * 1.6);
-    let width = height * 0.56;
-    let body = Rect::from_center_size(area.center(), vec2(width, height));
-    let light = |zone: Zone| {
+    let has = |zone: Zone| device.zones.iter().any(|state| state.zone == zone);
+    let color = |zone: Zone, x: f32, y: f32, cell: usize| {
         // "Tüm cihaz" seçiliyken verilen ışık bütün parçalara gider.
-        let zone = if selected == Zone::Main {
+        let zone = if selected == Zone::Main || !has(zone) {
             Zone::Main
         } else {
             zone
@@ -441,13 +503,31 @@ pub fn mouse(painter: &Painter, area: Rect, device: &Device, selected: Zone, tim
             .zones
             .iter()
             .find(|state| state.zone == zone)
-            .or_else(|| device.zones.iter().find(|state| state.zone == Zone::Main))
             .or_else(|| device.zones.first());
-        state.map(|state| Light::of(state, None, time))
+        state.map_or(theme::LED_OFF, |state| {
+            unlit(Light::of(state, None, time).at(x, y, (3, cell)))
+        })
     };
-    let color = |zone: Zone, x: f32, y: f32, cell: usize| {
-        light(zone).map_or(theme::LED_OFF, |light| unlit(light.at(x, y, (3, cell))))
-    };
+    draw_mouse(painter, area, selected, &color);
+}
+
+/// Bütün parçaları tek bir ışığı paylaşan fare.
+pub fn lit_mouse(painter: &Painter, area: Rect, light: &Light<'_>) {
+    draw_mouse(painter, area, Zone::Main, &|_, x, y, cell| {
+        unlit(light.at(x, y, (3, cell)))
+    });
+}
+
+/// Üstten görünen, belli bir modele benzemeyen fare.
+fn draw_mouse(
+    painter: &Painter,
+    area: Rect,
+    selected: Zone,
+    color: &dyn Fn(Zone, f32, f32, usize) -> Color32,
+) {
+    let height = (area.height() * 0.92).min(area.width() * 1.6);
+    let width = height * MOUSE_ASPECT;
+    let body = Rect::from_center_size(area.center(), vec2(width, height));
 
     // Kenar ışığı gövdenin çevresinde, gövdenin biraz dışından görünür.
     const POINTS: usize = 96;
@@ -463,8 +543,6 @@ pub fn mouse(painter: &Painter, area: Rect, device: &Device, selected: Zone, tim
         let x = (at.x - body.left()) / body.width();
         let y = (at.y - body.top()) / body.height();
         let zone = if x < 0.5 { Zone::Left } else { Zone::Right };
-        let has_side = device.zones.iter().any(|state| state.zone == zone);
-        let zone = if has_side { zone } else { Zone::Main };
         painter.line_segment(
             [at, rim[next]],
             Stroke::new(height * 0.018, color(zone, x, y, index / 4)),
@@ -611,8 +689,7 @@ pub enum Kind {
 }
 
 pub fn animation_time(ctx: &egui::Context) -> f32 {
-    // f32 günler sonra bile akıcı kalsın diye saatte bir başa döner.
-    ctx.input(|input| (input.time % 3600.0) as f32)
+    crate::desk::clock(ctx.input(|input| input.time))
 }
 
 #[cfg(test)]
@@ -633,6 +710,7 @@ mod tests {
             pattern: Pattern::Effect(effect, args),
             brightness,
             time: Some(time),
+            area: WHOLE,
         }
     }
 
@@ -663,6 +741,23 @@ mod tests {
         };
         assert!(close(now, right), "{now:?} {right:?}");
         assert!(close(start, left), "{start:?} {left:?}");
+    }
+
+    #[test]
+    fn a_bouncing_light_reaches_both_ends_and_comes_back() {
+        let brightest = |time: f32| {
+            (0..=20)
+                .map(|step| step as f32 / 20.0)
+                .max_by(|a, b| {
+                    let glow = |x| bounce(Track::ACROSS, x, 0.5, time);
+                    glow(*a).total_cmp(&glow(*b))
+                })
+                .unwrap()
+        };
+        for (time, place) in [(0.0, 0.0), (0.9, 0.5), (1.8, 1.0), (2.7, 0.5), (3.6, 0.0)] {
+            let found = brightest(time);
+            assert!((found - place).abs() < 0.06, "{time} sn: {found}");
+        }
     }
 
     #[test]

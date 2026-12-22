@@ -5,7 +5,8 @@ mod widgets;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Frame, Id, Margin, Panel, Rect, RichText, Sense, Slider, Ui, vec2};
@@ -14,9 +15,10 @@ use crate::daemon::{
     Battery, Client, Command, DaemonMissing, Device, Effect, EffectArgs, Rgb, Settings, Snapshot,
     Zone, ZoneState,
 };
+use crate::desk::{self, Desk, Item, Scene, Show};
 use crate::keys::{KeyColors, Keyboard};
 use crate::lang::t;
-use crate::preview::{self, Kind, Light, Pattern};
+use crate::preview::{self, Kind, Light, Pattern, Track, WHOLE};
 use crate::{pairing, theme};
 use widgets::{chip, color_field, focus_ring, primary, rail_item, slider, switch, tab, tile};
 
@@ -65,13 +67,13 @@ pub fn run() -> Result<()> {
             let (update_tx, update_rx) = channel();
             let ctx = cc.egui_ctx.clone();
             std::thread::spawn(move || worker(&command_rx, &update_tx, &ctx));
+            let (stream, shows) = channel();
+            let streamer = std::thread::spawn(move || desk::play(&shows));
             let motion = Client::connect().map_or(true, |client| client.animations_enabled());
-            Ok(Box::new(App::new(
-                &cc.egui_ctx,
-                command_tx,
-                update_rx,
-                motion,
-            )))
+            let mut app = App::new(&cc.egui_ctx, command_tx, update_rx, stream, motion);
+            app.desk = Desk::load();
+            app.streamer = Some(streamer);
+            Ok(Box::new(app))
         }),
     )
     .map_err(|error| {
@@ -215,6 +217,13 @@ struct App {
     focused: bool,
     /// Daemon unuttuğu için tuş renkleri açılışta bir kez geri gönderilir.
     keys_restored: bool,
+    desk: Desk,
+    stream: Sender<Show>,
+    /// Cihazlarda şu an oynayan ortak ışık.
+    playing: Option<Scene>,
+    /// Ekrandaki animasyon saatinin sıfırı.
+    epoch: Option<Instant>,
+    streamer: Option<JoinHandle<()>>,
 }
 
 impl App {
@@ -222,6 +231,7 @@ impl App {
         ctx: &egui::Context,
         commands: Sender<Command>,
         updates: Receiver<Update>,
+        stream: Sender<Show>,
         motion: bool,
     ) -> Self {
         theme::install(ctx);
@@ -242,6 +252,11 @@ impl App {
             motion,
             focused: true,
             keys_restored: false,
+            desk: Desk::default(),
+            stream,
+            playing: None,
+            epoch: None,
+            streamer: None,
         }
     }
 
@@ -300,6 +315,60 @@ impl App {
         }
     }
 
+    /// Ortak ışık değiştiyse cihazlara giden kareleri başlatır, değiştirir ya da durdurur.
+    fn direct(&mut self, ctx: &egui::Context) {
+        let snapshot = match &self.state {
+            Some(Ok(snapshot)) => Some(snapshot),
+            _ => None,
+        };
+        let scene = snapshot
+            .and_then(|snapshot| Scene::new(snapshot, self.desk))
+            .filter(Scene::needs_frames);
+        if scene == self.playing {
+            return;
+        }
+        let show = match &scene {
+            Some(scene) => {
+                // Pencere gizliyken egui'nin saati durur, bu yüzden sıfırı bir kez bulunur.
+                let epoch = *self.epoch.get_or_insert_with(|| {
+                    let elapsed = Duration::from_secs_f64(ctx.input(|input| input.time));
+                    let now = Instant::now();
+                    now.checked_sub(elapsed).unwrap_or(now)
+                });
+                Show::Play {
+                    scene: Box::new(scene.clone()),
+                    epoch,
+                }
+            }
+            None => Show::Rest(self.own_effects()),
+        };
+        // İş parçacığı yoksa oynatacak kimse de yoktur; ışık cihazın kendi efektinde kalır.
+        self.stream.send(show).ok();
+        self.playing = scene;
+    }
+
+    /// Oynayan ortak ışık durunca cihazları kendi efektlerine döndüren komutlar.
+    fn own_effects(&self) -> Vec<Command> {
+        let (Some(scene), Some(Ok(snapshot))) = (&self.playing, &self.state) else {
+            return Vec::new();
+        };
+        // Eşitleme açıksa son komut ötekine de gider: belirleyici olan klavye sonda.
+        [&scene.mouse, &scene.keyboard]
+            .into_iter()
+            .filter_map(|serial| snapshot.devices.iter().find(|d| &d.serial == serial))
+            .filter_map(|device| match &device.keys {
+                Some(keys) if keys.active => Some(Command::Keys {
+                    serial: device.serial.clone(),
+                    colors: keys.clone(),
+                }),
+                _ => {
+                    let state = device.zones.iter().find(|s| s.zone == Zone::Main)?;
+                    state.current.map(|_| effect_command(&device.serial, state))
+                }
+            })
+            .collect()
+    }
+
     fn queue(&mut self, command: Command) {
         let same = std::mem::discriminant(&command);
         self.pending
@@ -309,9 +378,15 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Pencere başka bir pencerenin arkasındayken yalnızca burası çalışır; cihazlara giden ışık
+    /// o sırada da güncel kalmalı.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.receive(ctx);
+        self.direct(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.receive(&ctx);
         self.receive_pairing();
         // Sayfalar hem duruma hem uygulamaya yazdığı için durum geçici olarak dışarı alınır.
         let mut state = self.state.take();
@@ -352,6 +427,24 @@ impl eframe::App for App {
             self.state = state;
         }
         self.flush(&ctx);
+        self.direct(&ctx);
+    }
+
+    /// Kareler kesilince cihaz son karede donar; kapanmadan kendi efekti geri verilir.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.playing.is_some() {
+            self.stream.send(Show::Rest(self.own_effects())).ok();
+            self.playing = None;
+        }
+        self.stream = channel().0;
+        let Some(streamer) = self.streamer.take() else {
+            return;
+        };
+        // Servis yanıt vermiyorsa pencere kapanmayı sonsuza dek beklemez.
+        let start = Instant::now();
+        while !streamer.is_finished() && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -374,9 +467,24 @@ impl App {
             {
                 self.selected = snapshot.devices.first().map(|device| device.serial.clone());
             }
-            for device in &snapshot.devices {
-                let selected = !self.pairing_open && self.selected.as_ref() == Some(&device.serial);
-                if rail_item(ui, selected, short_name(&device.name), &subtitle(device)).clicked() {
+            let shared = self.shared(snapshot);
+            for (index, device) in snapshot.devices.iter().enumerate() {
+                // Ortak ışık sayfası iki cihazı birden yönetir.
+                let selected = !self.pairing_open
+                    && match shared {
+                        Some((keyboard, mouse)) => index == keyboard || index == mouse,
+                        None => self.selected.as_ref() == Some(&device.serial),
+                    };
+                let bounces = self
+                    .playing
+                    .as_ref()
+                    .is_some_and(|scene| scene.bounces() && scene.keyboard == device.serial);
+                let hint = if bounces {
+                    t("Sekme", "Bounce").to_owned()
+                } else {
+                    subtitle(device)
+                };
+                if rail_item(ui, selected, short_name(&device.name), &hint).clicked() {
                     self.selected = Some(device.serial.clone());
                     self.pairing_open = false;
                 }
@@ -446,10 +554,28 @@ impl App {
         }
     }
 
+    /// Seçili cihazın ışığı ötekiyle ortaksa klavye ile farenin `devices` içindeki yerleri.
+    fn shared(&self, snapshot: &Snapshot) -> Option<(usize, usize)> {
+        let (keyboard, mouse) = desk::pair(snapshot)?;
+        let chosen = [keyboard, mouse]
+            .iter()
+            .any(|index| Some(&snapshot.devices[*index].serial) == self.selected.as_ref());
+        (chosen && self.tab == Tab::Light).then_some((keyboard, mouse))
+    }
+
     fn device_page(&mut self, ui: &mut Ui, snapshot: &mut Snapshot) {
+        let shared = self.shared(snapshot);
+        let names = shared.map(|(keyboard, mouse)| {
+            // "(Wireless)" gibi ekler iki adı yan yana sığdırmaz.
+            let name = |index: usize| {
+                let name = short_name(&snapshot.devices[index].name);
+                name.split_once(" (").map_or(name, |(name, _)| name)
+            };
+            format!("{} + {}", name(keyboard), name(mouse))
+        });
         let Some(device) = snapshot
             .devices
-            .iter_mut()
+            .iter()
             .find(|device| Some(&device.serial) == self.selected.as_ref())
         else {
             let mut retry = false;
@@ -487,7 +613,11 @@ impl App {
             }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(short_name(&device.name)).font(theme::display(30.0)));
+                    let name = names.as_deref().unwrap_or(short_name(&device.name));
+                    // İki cihazın adı dar pencerede sekmelerin altına girmesin.
+                    let narrow = names.is_some() && ui.available_width() < 800.0;
+                    let size = if narrow { 22.0 } else { 30.0 };
+                    ui.label(RichText::new(name).font(theme::display(size)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 26.0;
                         if has_performance
@@ -510,8 +640,14 @@ impl App {
                 }
             });
         match shown {
-            Tab::Light => self.light_page(ui, device),
+            Tab::Light => match shared {
+                Some((keyboard, mouse)) => self.shared_page(ui, snapshot, keyboard, mouse),
+                None => self.light_page(ui, snapshot),
+            },
             Tab::Performance => {
+                let Some(device) = selected_device(snapshot, self.selected.as_deref()) else {
+                    return;
+                };
                 for command in performance::page(ui, device) {
                     self.queue(command);
                 }
@@ -519,7 +655,128 @@ impl App {
         }
     }
 
-    fn light_page(&mut self, ui: &mut Ui, device: &mut Device) {
+    /// Klavye ile fare yerlerinde durur, ışık birinden ötekine geçer.
+    fn shared_page(&mut self, ui: &mut Ui, snapshot: &mut Snapshot, keyboard: usize, mouse: usize) {
+        let time = self.motion.then(|| preview::animation_time(ui.ctx()));
+        let device = &mut snapshot.devices[keyboard];
+        controls_panel(ui, |ui| self.controls(ui, device, Zone::Main, time, true));
+
+        // Ayarlar klavyenindir; fare de aynı efekti gösteriyor sayılır.
+        let shown = device.zones.iter().find(|state| state.zone == Zone::Main);
+        let Some(shown) = shown.cloned() else { return };
+        let twin = snapshot.devices[mouse]
+            .zones
+            .iter_mut()
+            .find(|state| state.zone == Zone::Main);
+        if let Some(twin) = twin
+            && shown.current.is_some_and(|now| twin.effects.contains(&now))
+        {
+            twin.current = shown.current;
+            twin.args = shown.args;
+        }
+        // "Tuş tuş" seçildiyse ortak ışık biter; sıradaki karede klavyenin sayfası açılır.
+        let Some(scene) = Scene::new(snapshot, self.desk) else {
+            ui.ctx().request_repaint();
+            return;
+        };
+        let brightness = Light::of(&shown, None, None).brightness;
+        let [on_keyboard, on_mouse] = scene.lights(brightness, time);
+        if self.motion && self.focused && on_keyboard.moves() {
+            ui.ctx().request_repaint_after(FRAME);
+        }
+        copper_panel(
+            ui,
+            &Light {
+                area: WHOLE,
+                ..on_keyboard
+            },
+        );
+        egui::CentralPanel::default()
+            .frame(Frame::new().inner_margin(Margin::symmetric(MARGIN, 14)))
+            .show(ui, |ui| {
+                let hint = t(
+                    "Klavyeyi ve fareyi masandaki yerlerine sürükle. Işık aralarında bu konuma göre geçer.",
+                    "Drag the keyboard and mouse to where they sit on your desk. Light travels between them accordingly.",
+                );
+                ui.label(RichText::new(hint).color(theme::MUTED));
+                self.desk_stage(ui, &snapshot.devices[keyboard], &on_keyboard, &on_mouse);
+            });
+    }
+
+    fn desk_stage(
+        &mut self,
+        ui: &mut Ui,
+        keyboard: &Device,
+        on_keyboard: &Light<'_>,
+        on_mouse: &Light<'_>,
+    ) {
+        let area = ui.available_rect_before_wrap();
+        let unit = (area.size() / desk::SIZE).min_elem();
+        let origin = area.center() - desk::SIZE * unit / 2.0;
+        let items = [
+            (Item::Keyboard, t("Klavyenin yeri", "Keyboard position")),
+            (Item::Mouse, t("Farenin yeri", "Mouse position")),
+        ];
+        for (item, label) in items {
+            let on_screen = |desk: &Desk| {
+                let rect = desk.rect(item);
+                Rect::from_min_size(origin + rect.min.to_vec2() * unit, rect.size() * unit)
+            };
+            let id = Id::unique(("desk", label));
+            let response = ui.interact(on_screen(&self.desk), id, Sense::click_and_drag());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, label)
+            });
+            let mut by = response.drag_delta() / unit;
+            if response.has_focus() {
+                // Ok tuşları odağı gezdirmek yerine cihazı kaydırır.
+                let filter = egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                };
+                ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+                by += ui.input(|input| {
+                    let pressed = |key| f32::from(input.num_presses(key) as u8);
+                    vec2(
+                        pressed(egui::Key::ArrowRight) - pressed(egui::Key::ArrowLeft),
+                        pressed(egui::Key::ArrowDown) - pressed(egui::Key::ArrowUp),
+                    ) * 0.5
+                });
+            }
+            if by != egui::Vec2::ZERO {
+                self.desk.shift(item, by);
+                if !response.dragged() {
+                    self.queue(Command::SaveDesk(self.desk));
+                }
+            }
+            if response.drag_stopped() {
+                self.queue(Command::SaveDesk(self.desk));
+            }
+            if response.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            let rect = on_screen(&self.desk);
+            if response.hovered() || response.dragged() {
+                ui.painter().rect_filled(rect, 10.0, theme::PANEL);
+            }
+            focus_ring(ui, &response, rect, 10);
+            match item {
+                Item::Keyboard => {
+                    let keys = Keyboard::new(keyboard.layout.as_deref(), true);
+                    preview::keyboard(ui.painter(), rect, &keys, on_keyboard, true);
+                }
+                Item::Mouse => preview::lit_mouse(ui.painter(), rect, on_mouse),
+            }
+        }
+    }
+
+    fn light_page(&mut self, ui: &mut Ui, snapshot: &mut Snapshot) {
+        let Some(device) = selected_device(snapshot, self.selected.as_deref()) else {
+            return;
+        };
         let zone = self
             .zones
             .get(&device.serial)
@@ -529,16 +786,7 @@ impl App {
         let Some(mut zone) = zone else { return };
         let time = self.motion.then(|| preview::animation_time(ui.ctx()));
 
-        Panel::bottom("controls")
-            .show_separator_line(false)
-            .resizable(false)
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin {
-                left: MARGIN,
-                right: MARGIN,
-                top: 20,
-                bottom: 22,
-            }))
-            .show(ui, |ui| self.controls(ui, device, zone, time));
+        controls_panel(ui, |ui| self.controls(ui, device, zone, time, false));
 
         let Some(state) = device.zones.iter().find(|state| state.zone == zone) else {
             return;
@@ -547,15 +795,7 @@ impl App {
         if self.motion && self.focused && light.moves() {
             ui.ctx().request_repaint_after(FRAME);
         }
-        Panel::bottom("copper")
-            .exact_size(24.0)
-            .show_separator_line(false)
-            .resizable(false)
-            .frame(Frame::new())
-            .show(ui, |ui| {
-                let rect = ui.max_rect();
-                preview::copper_strip(ui.painter(), rect, &light);
-            });
+        copper_panel(ui, &light);
 
         egui::CentralPanel::default()
             .frame(Frame::new().inner_margin(Margin::symmetric(MARGIN, 14)))
@@ -600,7 +840,15 @@ impl App {
         }
     }
 
-    fn controls(&mut self, ui: &mut Ui, device: &mut Device, zone: Zone, time: Option<f32>) {
+    /// `shared` ise ayarlar iki cihaza birden gider ve seken ışık da sunulur.
+    fn controls(
+        &mut self,
+        ui: &mut Ui,
+        device: &mut Device,
+        zone: Zone,
+        time: Option<f32>,
+        shared: bool,
+    ) {
         let serial = device.serial.clone();
         let Some(state) = device.zones.iter_mut().find(|state| state.zone == zone) else {
             return;
@@ -609,8 +857,27 @@ impl App {
         let mut keys = device.keys.as_mut().filter(|_| zone == Zone::Main);
 
         if !state.effects.is_empty() {
-            let picked = tiles(ui, state, keys.as_deref(), time);
+            let can_bounce = shared && state.effects.contains(&Effect::Static);
+            let picked = tiles(
+                ui,
+                state,
+                keys.as_deref(),
+                can_bounce.then_some(self.desk.bounce),
+                time,
+            );
+            if can_bounce && let Some(picked) = &picked {
+                let bounce = matches!(picked, Picked::Bounce);
+                if self.desk.bounce != bounce {
+                    self.desk.bounce = bounce;
+                    self.queue(Command::SaveDesk(self.desk));
+                }
+            }
             match picked {
+                // Pencere kapanınca cihazlar aynı renkte sabit yanar.
+                Some(Picked::Bounce) => {
+                    state.current = Some(Effect::Static);
+                    self.queue(effect_command(&serial, state));
+                }
                 Some(Picked::Effect(effect)) => {
                     if let Some(keys) = &mut keys {
                         keys.active = false;
@@ -689,8 +956,44 @@ impl App {
     }
 }
 
+fn selected_device<'a>(
+    snapshot: &'a mut Snapshot,
+    selected: Option<&str>,
+) -> Option<&'a mut Device> {
+    snapshot
+        .devices
+        .iter_mut()
+        .find(|device| Some(device.serial.as_str()) == selected)
+}
+
+fn controls_panel(ui: &mut Ui, controls: impl FnOnce(&mut Ui)) {
+    Panel::bottom("controls")
+        .show_separator_line(false)
+        .resizable(false)
+        .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin {
+            left: MARGIN,
+            right: MARGIN,
+            top: 20,
+            bottom: 22,
+        }))
+        .show(ui, controls);
+}
+
+fn copper_panel(ui: &mut Ui, light: &Light<'_>) {
+    Panel::bottom("copper")
+        .exact_size(24.0)
+        .show_separator_line(false)
+        .resizable(false)
+        .frame(Frame::new())
+        .show(ui, |ui| {
+            let rect = ui.max_rect();
+            preview::copper_strip(ui.painter(), rect, light);
+        });
+}
+
 enum Picked {
     Effect(Effect),
+    Bounce,
     Keys,
 }
 
@@ -699,6 +1002,7 @@ fn tiles(
     ui: &mut Ui,
     state: &ZoneState,
     keys: Option<&KeyColors>,
+    bounce: Option<bool>,
     time: Option<f32>,
 ) -> Option<Picked> {
     let families: Vec<(&Family, Effect)> = FAMILIES
@@ -711,7 +1015,7 @@ fn tiles(
             Some((family, effect))
         })
         .collect();
-    let count = families.len() + usize::from(keys.is_some());
+    let count = families.len() + usize::from(keys.is_some()) + usize::from(bounce.is_some());
     let width_for =
         |columns: usize| (ui.available_width() - TILE_GAP * (columns - 1) as f32) / columns as f32;
     // Dar pencerede karolar ezilmek yerine iki satıra bölünür.
@@ -723,6 +1027,7 @@ fn tiles(
     let height = if columns < count { 46.0 } else { 68.0 };
     let size = vec2(width_for(columns).min(*TILE_WIDTH.end()), height);
     let keys_shown = keys.is_some_and(|keys| keys.active);
+    let bounce_shown = bounce == Some(true) && state.current == Some(Effect::Static);
     let brightness = state
         .brightness
         .map_or(1.0, |percent| percent as f32 / 100.0);
@@ -731,6 +1036,7 @@ fn tiles(
         // Işık kısıkken de karolar tanınabilsin.
         brightness: brightness.max(0.3),
         time,
+        area: WHOLE,
     };
 
     let mut picked = None;
@@ -758,13 +1064,21 @@ fn tiles(
                     }
                     next(ui);
                 }
-                let selected = !keys_shown && state.current == Some(effect);
-                let light = light(Pattern::Effect(effect, state.args));
+                let selected = !keys_shown && !bounce_shown && state.current == Some(effect);
+                let shown = light(Pattern::Effect(effect, state.args));
                 let label = t(family.name.0, family.name.1);
-                if tile(ui, size, selected, label, &light).clicked() {
+                if tile(ui, size, selected, label, &shown).clicked() {
                     picked = Some(Picked::Effect(effect));
                 }
                 next(ui);
+                if effect == Effect::Static && bounce.is_some() {
+                    let light = light(Pattern::Bounce(state.args.color, Track::ACROSS));
+                    let label = t("Sekme", "Bounce");
+                    if tile(ui, size, bounce_shown, label, &light).clicked() {
+                        picked = Some(Picked::Bounce);
+                    }
+                    next(ui);
+                }
             }
         });
     picked
@@ -994,6 +1308,7 @@ fn message_page(ui: &mut Ui, title: &str, body: &str, actions: impl FnOnce(&mut 
         pattern: Pattern::Effect(Effect::None, EffectArgs::default()),
         brightness: 1.0,
         time: None,
+        area: WHOLE,
     };
     egui::CentralPanel::default()
         .frame(Frame::new().inner_margin(Margin::symmetric(MARGIN, 30)))

@@ -14,7 +14,7 @@ use crate::preview::hue;
 /// Tuşu olmayan boşluk.
 const GAP: u8 = u8::MAX;
 /// Klavyenin altındaki ışık şeridi bu satırdan başlar.
-const FIRST_UNDERGLOW_ROW: usize = 6;
+pub const FIRST_UNDERGLOW_ROW: usize = 6;
 
 /// Etiket, genişlik (1 = normal tuş) ve ışık sütunu.
 type Cell = (&'static str, f32, u8);
@@ -400,24 +400,25 @@ impl Store {
         if changed { self.save() } else { Ok(()) }
     }
 
-    /// Yarıda kesilen yazma eski dosyayı bozmasın diye önce yanına yazılır.
     fn save(&self) -> Result<()> {
-        let write = || -> Result<()> {
-            if let Some(dir) = self.path.parent() {
-                fs::create_dir_all(dir)?;
-            }
-            let temporary = self.path.with_extension("toml.new");
-            fs::write(&temporary, toml::to_string(&self.keyboards)?)?;
-            fs::rename(&temporary, &self.path)?;
-            Ok(())
-        };
-        write().with_context(|| {
+        write_file(&self.path, &self.keyboards).with_context(|| {
             t("renkler kaydedilemedi: ", "could not save colors: ").to_owned() + &show(&self.path)
         })
     }
 }
 
-fn show(path: &Path) -> String {
+/// Yarıda kesilen yazma eski dosyayı bozmasın diye önce yanına yazılır.
+pub fn write_file(path: &Path, content: &impl Serialize) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temporary = path.with_extension("toml.new");
+    fs::write(&temporary, toml::to_string(content)?)?;
+    fs::rename(&temporary, path)?;
+    Ok(())
+}
+
+pub fn show(path: &Path) -> String {
     path.display().to_string()
 }
 

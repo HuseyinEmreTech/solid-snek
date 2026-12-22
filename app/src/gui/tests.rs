@@ -55,6 +55,7 @@ fn cobra() -> Device {
         ],
         layout: None,
         keys: None,
+        frames: true,
     }
 }
 
@@ -77,6 +78,7 @@ fn blackwidow() -> Device {
         zones: vec![zone(Zone::Main, &Effect::ALL, Effect::Static)],
         layout: Some("tr_TR".into()),
         keys: Some(KeyColors::rainbow((8, 23))),
+        frames: true,
     }
 }
 
@@ -84,6 +86,7 @@ struct Bench {
     harness: Harness<'static, App>,
     commands: Receiver<Command>,
     updates: Sender<Update>,
+    shows: Receiver<Show>,
 }
 
 impl Bench {
@@ -94,15 +97,17 @@ impl Bench {
     fn sized(state: Result<Snapshot, Trouble>, size: [f32; 2]) -> Self {
         let (command_tx, commands) = channel();
         let (updates, update_rx) = channel();
+        let (stream, shows) = channel();
         updates.send(update(state, 0)).unwrap();
         let mut harness = Harness::builder()
             .with_size(size)
-            .build_eframe(|cc| App::new(&cc.egui_ctx, command_tx, update_rx, false));
+            .build_eframe(|cc| App::new(&cc.egui_ctx, command_tx, update_rx, stream, false));
         harness.run();
         Self {
             harness,
             commands,
             updates,
+            shows,
         }
     }
 
@@ -207,6 +212,89 @@ fn choosing_an_effect_leaves_per_key_mode() {
     bench.click("Dalga");
     assert_eq!(bench.sent(), [effect("KB1", Effect::Wave, blue())]);
     assert!(bench.harness.query_by_label("Hepsini boya").is_none());
+}
+
+/// Oynatılan son sahne; ışık cihazların kendi efektine bırakıldıysa geri veren komutlar.
+fn last_show(bench: &Bench) -> Option<Result<Scene, Vec<Command>>> {
+    bench.shows.try_iter().last().map(|show| match show {
+        Show::Play { scene, .. } => Ok(*scene),
+        Show::Rest(commands) => Err(commands),
+    })
+}
+
+#[test]
+fn synced_devices_play_one_light_until_a_still_one_is_chosen() {
+    let mut bench = Bench::new(with(vec![blackwidow(), cobra()]));
+    assert!(last_show(&bench).is_none());
+    bench.harness.get_by_label("BlackWidow V4 + Cobra Pro");
+
+    bench.click("Sekme");
+    let desk = |bounce| {
+        let mut desk = Desk::default();
+        desk.bounce = bounce;
+        Command::SaveDesk(desk)
+    };
+    assert_eq!(
+        bench.sent(),
+        [desk(true), effect("KB1", Effect::Static, blue())]
+    );
+    let scene = last_show(&bench).unwrap().unwrap();
+    assert!(scene.bounces());
+
+    bench.click("Dalga");
+    assert_eq!(
+        bench.sent(),
+        [desk(false), effect("KB1", Effect::Wave, blue())]
+    );
+    let scene = last_show(&bench).unwrap().unwrap();
+    assert!(!scene.bounces() && scene.needs_frames());
+
+    // Son kare cihazlarda donup kalmaz.
+    bench.click("Kapalı");
+    bench.sent();
+    let off = |serial| effect(serial, Effect::None, blue());
+    assert_eq!(last_show(&bench), Some(Err(vec![off("PM1"), off("KB1")])));
+}
+
+#[test]
+fn closing_the_window_gives_devices_their_own_effect_back() {
+    let mut keyboard = blackwidow();
+    keyboard.zones[0].current = Some(Effect::Wave);
+    let mut bench = Bench::new(with(vec![keyboard, cobra()]));
+    bench.shows.try_iter().for_each(drop);
+    eframe::App::on_exit(bench.harness.state_mut(), None);
+    let wave = |serial| effect(serial, Effect::Wave, blue());
+    assert_eq!(last_show(&bench), Some(Err(vec![wave("PM1"), wave("KB1")])));
+}
+
+#[test]
+fn moving_a_device_changes_the_light_that_is_playing() {
+    let mut keyboard = blackwidow();
+    keyboard.zones[0].current = Some(Effect::Wave);
+    let mut bench = Bench::new(with(vec![keyboard, cobra()]));
+    let before = last_show(&bench).unwrap().unwrap();
+    let start = bench.harness.get_by_label("Farenin yeri").rect().center();
+    bench.harness.drag_at(start);
+    bench.harness.run();
+    bench.harness.hover_at(start + vec2(40.0, 60.0));
+    bench.harness.run();
+    let after = last_show(&bench).unwrap().unwrap();
+    assert_ne!(before, after);
+    let end = bench.harness.get_by_label("Farenin yeri").rect().center();
+    assert!(end.x > start.x + 20.0 && end.y > start.y + 40.0, "{end:?}");
+}
+
+#[test]
+fn devices_keep_their_own_light_when_sync_is_off() {
+    let mut keyboard = blackwidow();
+    keyboard.zones[0].current = Some(Effect::Wave);
+    let bench = Bench::new(Ok(Snapshot {
+        devices: vec![keyboard, cobra()],
+        sync_effects: false,
+    }));
+    assert!(last_show(&bench).is_none());
+    assert!(bench.harness.query_by_label("Farenin yeri").is_none());
+    assert!(bench.harness.query_by_label("Sekme").is_none());
 }
 
 #[test]
@@ -341,7 +429,11 @@ fn screenshots() {
         device
     };
     let mut bench = Bench::new(with(vec![wave(), cobra()]));
-    shot(&mut bench, "keyboard-wave");
+    shot(&mut bench, "desk-wave");
+    bench.click(t("Sekme", "Bounce"));
+    shot(&mut bench, "desk-bounce");
+    let mut bench = Bench::new(with(vec![wave()]));
+    shot(&mut bench, "keyboard-alone");
     bench.click(t("Yıldız", "Starlight"));
     bench.click(t("İki renk", "Two colors"));
     shot(&mut bench, "keyboard-starlight-two-colors");
@@ -351,7 +443,7 @@ fn screenshots() {
     bench.click(t("Performans", "Performance"));
     shot(&mut bench, "keyboard-performance");
 
-    let mut bench = Bench::new(with(vec![cobra(), blackwidow()]));
+    let mut bench = Bench::new(with(vec![cobra()]));
     shot(&mut bench, "mouse-light");
     bench.click(t("Performans", "Performance"));
     shot(&mut bench, "mouse-performance");
@@ -364,9 +456,9 @@ fn screenshots() {
     shot(&mut bench, "mouse-brightness-zero");
 
     let mut bench = Bench::sized(with(vec![wave(), cobra()]), [900.0, 620.0]);
-    shot(&mut bench, "keyboard-small-window");
+    shot(&mut bench, "desk-small-window");
     let mut bench = Bench::sized(with(vec![wave(), cobra()]), [1720.0, 1000.0]);
-    shot(&mut bench, "keyboard-large-window");
+    shot(&mut bench, "desk-large-window");
     let mut bench = Bench::new(Err(Trouble::NoDaemon));
     shot(&mut bench, "no-daemon");
     let mut bench = Bench::new(with(Vec::new()));
