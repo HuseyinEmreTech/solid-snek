@@ -45,30 +45,103 @@ pub fn install(ctx: &egui::Context) {
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    let faces: [(&str, &[u8], FontFamily); 3] = [
+    let font_bytes: [(&str, &[u8]); 13] = [
         (
             "archivo-medium",
             include_bytes!("../assets/fonts/Archivo-Medium.ttf"),
-            FontFamily::Proportional,
         ),
         (
             "archivo-bold",
             include_bytes!("../assets/fonts/Archivo-Bold.ttf"),
-            FontFamily::Name("bold".into()),
         ),
         (
             "archivo-display",
             include_bytes!("../assets/fonts/Archivo-Display.ttf"),
-            FontFamily::Name("display".into()),
+        ),
+        (
+            "noto-sans-medium",
+            include_bytes!("../assets/fonts/NotoSans-Medium.ttf"),
+        ),
+        (
+            "noto-sans-bold",
+            include_bytes!("../assets/fonts/NotoSans-Bold.ttf"),
+        ),
+        (
+            "noto-arabic-medium",
+            include_bytes!("../assets/fonts/NotoSansArabic-Medium.ttf"),
+        ),
+        (
+            "noto-arabic-bold",
+            include_bytes!("../assets/fonts/NotoSansArabic-Bold.ttf"),
+        ),
+        (
+            "noto-devanagari-medium",
+            include_bytes!("../assets/fonts/NotoSansDevanagari-Medium.ttf"),
+        ),
+        (
+            "noto-devanagari-bold",
+            include_bytes!("../assets/fonts/NotoSansDevanagari-Bold.ttf"),
+        ),
+        (
+            "noto-bengali-medium",
+            include_bytes!("../assets/fonts/NotoSansBengali-Medium.ttf"),
+        ),
+        (
+            "noto-bengali-bold",
+            include_bytes!("../assets/fonts/NotoSansBengali-Bold.ttf"),
+        ),
+        (
+            "noto-cjk-medium",
+            include_bytes!("../assets/fonts/NotoSansCJK-Medium.otf"),
+        ),
+        (
+            "noto-cjk-bold",
+            include_bytes!("../assets/fonts/NotoSansCJK-Bold.otf"),
         ),
     ];
-    for (name, bytes, family) in faces {
+    for (name, bytes) in font_bytes {
         fonts
             .font_data
             .insert(name.to_owned(), FontData::from_static(bytes).into());
-        let mut chain = vec![name.to_owned()];
+    }
+    const MEDIUM_FALLBACK: [&str; 5] = [
+        "noto-sans-medium",
+        "noto-arabic-medium",
+        "noto-devanagari-medium",
+        "noto-bengali-medium",
+        "noto-cjk-medium",
+    ];
+    const BOLD_FALLBACK: [&str; 5] = [
+        "noto-sans-bold",
+        "noto-arabic-bold",
+        "noto-devanagari-bold",
+        "noto-bengali-bold",
+        "noto-cjk-bold",
+    ];
+    let chain = |first: &str, noto: &[&str]| {
+        let mut chain = vec![first.to_owned()];
+        chain.extend(noto.iter().map(|name| (*name).to_owned()));
         chain.extend(fallback.iter().cloned());
-        fonts.families.insert(family, chain);
+        chain
+    };
+    for (family, first, noto) in [
+        (
+            FontFamily::Proportional,
+            "archivo-medium",
+            &MEDIUM_FALLBACK[..],
+        ),
+        (
+            FontFamily::Name("bold".into()),
+            "archivo-bold",
+            &BOLD_FALLBACK[..],
+        ),
+        (
+            FontFamily::Name("display".into()),
+            "archivo-display",
+            &BOLD_FALLBACK[..],
+        ),
+    ] {
+        fonts.families.insert(family, chain(first, noto));
     }
     ctx.set_fonts(fonts);
 

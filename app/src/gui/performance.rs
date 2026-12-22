@@ -9,7 +9,7 @@ use super::widgets::{chip, heading, hint, slider};
 use crate::daemon::{
     Command, Device, Dpi, DpiStages, IDLE_MINUTES, LOW_BATTERY_PERCENT, MAX_DPI_STAGES, Setting,
 };
-use crate::lang::t;
+use crate::lang::{fill, t};
 use crate::theme;
 
 const SECTION_GAP: f32 = 30.0;
@@ -134,11 +134,9 @@ fn sections(ui: &mut Ui, device: &mut Device, commands: &mut Vec<Command>) {
     let firmware = device.firmware.as_deref().unwrap_or("-");
     hint(
         ui,
-        &format!(
-            "{} {}, {} {firmware}",
-            t("Seri no", "Serial"),
-            device.serial,
-            t("yazılım", "firmware")
+        &fill(
+            t("Seri no {}, yazılım {}", "Serial {}, firmware {}"),
+            &[&device.serial, firmware],
         ),
     );
 }
