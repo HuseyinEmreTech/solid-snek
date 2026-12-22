@@ -1,0 +1,373 @@
+use egui_kittest::{Harness, kittest::Queryable};
+
+use super::*;
+use crate::daemon::{Dpi, DpiStages, PollRate, Setting};
+
+const BLUE: Rgb = Rgb([0, 0, 255]);
+
+fn zone(zone: Zone, effects: &[Effect], current: Effect) -> ZoneState {
+    ZoneState {
+        zone,
+        effects: effects.to_vec(),
+        current: Some(current),
+        args: EffectArgs {
+            color: BLUE,
+            ..EffectArgs::default()
+        },
+        brightness: Some(80.0),
+    }
+}
+
+fn cobra() -> Device {
+    let effects = [Effect::None, Effect::Static, Effect::Spectrum, Effect::Wave];
+    Device {
+        serial: "PM1".into(),
+        name: "Razer Cobra Pro (Wireless)".into(),
+        kind: "mouse".into(),
+        firmware: Some("v1.0".into()),
+        battery: Some(Battery {
+            percent: Some(48.0),
+            charging: false,
+        }),
+        dpi: Some(Dpi {
+            x: 1600,
+            y: 1600,
+            max: 30000,
+            single_axis: false,
+        }),
+        settings: Settings {
+            poll_rate: Some(PollRate {
+                hz: 1000,
+                supported: vec![125, 500, 1000],
+            }),
+            game_mode: None,
+            dpi_stages: Some(DpiStages {
+                active: 2,
+                values: vec![(800, 800), (1600, 1600)],
+            }),
+            idle_minutes: Some(5),
+            low_battery: Some(15),
+        },
+        zones: vec![
+            zone(Zone::Main, &effects, Effect::Wave),
+            zone(Zone::Logo, &effects, Effect::Static),
+            zone(Zone::Scroll, &effects, Effect::Static),
+        ],
+        layout: None,
+        keys: None,
+    }
+}
+
+fn blackwidow() -> Device {
+    Device {
+        serial: "KB1".into(),
+        name: "Razer BlackWidow V4".into(),
+        kind: "keyboard".into(),
+        firmware: Some("v1.0".into()),
+        battery: None,
+        dpi: None,
+        settings: Settings {
+            poll_rate: Some(PollRate {
+                hz: 1000,
+                supported: vec![1000, 8000],
+            }),
+            game_mode: Some(false),
+            ..Settings::default()
+        },
+        zones: vec![zone(Zone::Main, &Effect::ALL, Effect::Static)],
+        layout: Some("tr_TR".into()),
+        keys: Some(KeyColors::rainbow((8, 23))),
+    }
+}
+
+struct Bench {
+    harness: Harness<'static, App>,
+    commands: Receiver<Command>,
+    updates: Sender<Update>,
+}
+
+impl Bench {
+    fn new(state: Result<Snapshot, Trouble>) -> Self {
+        Self::sized(state, [1180.0, 760.0])
+    }
+
+    fn sized(state: Result<Snapshot, Trouble>, size: [f32; 2]) -> Self {
+        let (command_tx, commands) = channel();
+        let (updates, update_rx) = channel();
+        updates.send(update(state, 0)).unwrap();
+        let mut harness = Harness::builder()
+            .with_size(size)
+            .build_eframe(|cc| App::new(&cc.egui_ctx, command_tx, update_rx, false));
+        harness.run();
+        Self {
+            harness,
+            commands,
+            updates,
+        }
+    }
+
+    fn click(&mut self, label: &str) {
+        self.harness.get_by_label(label).click();
+        self.harness.run();
+    }
+
+    fn sent(&self) -> Vec<Command> {
+        self.commands.try_iter().collect()
+    }
+}
+
+fn update(state: Result<Snapshot, Trouble>, commands: usize) -> Update {
+    Update {
+        state,
+        nari: true,
+        commands,
+        error: None,
+    }
+}
+
+fn with(devices: Vec<Device>) -> Result<Snapshot, Trouble> {
+    Ok(Snapshot {
+        devices,
+        sync_effects: true,
+    })
+}
+
+fn effect(serial: &str, effect: Effect, args: EffectArgs) -> Command {
+    Command::Effect {
+        serial: serial.into(),
+        zone: Zone::Main,
+        effect,
+        args,
+    }
+}
+
+fn blue() -> EffectArgs {
+    EffectArgs {
+        color: BLUE,
+        ..EffectArgs::default()
+    }
+}
+
+#[test]
+fn opening_the_window_sends_no_command() {
+    let bench = Bench::new(with(vec![blackwidow(), cobra()]));
+    assert_eq!(bench.sent(), []);
+}
+
+#[test]
+fn a_tile_applies_its_effect_at_once_with_the_current_color() {
+    let mut bench = Bench::new(with(vec![blackwidow()]));
+    bench.click("Nefes");
+    assert_eq!(bench.sent(), [effect("KB1", Effect::BreathSingle, blue())]);
+    bench.click("İki renk");
+    assert_eq!(bench.sent(), [effect("KB1", Effect::BreathDual, blue())]);
+}
+
+#[test]
+fn a_swatch_changes_the_color_of_the_current_effect() {
+    let mut bench = Bench::new(with(vec![blackwidow()]));
+    bench.click("#FF0000");
+    let args = EffectArgs {
+        color: Rgb([255, 0, 0]),
+        ..blue()
+    };
+    assert_eq!(bench.sent(), [effect("KB1", Effect::Static, args)]);
+}
+
+#[test]
+fn per_key_mode_paints_only_the_clicked_key() {
+    let mut bench = Bench::new(with(vec![blackwidow()]));
+    bench.click("Tuş tuş");
+    let before = KeyColors::rainbow((8, 23));
+    match bench.sent().as_slice() {
+        [Command::Keys { colors, .. }] => assert_eq!(colors.rows, before.rows),
+        other => panic!("{other:?}"),
+    }
+    bench.click("Q");
+    let brush = bench.harness.state().brush;
+    let mut expected = before;
+    expected.active = true;
+    expected.set(2, 3, brush);
+    assert_eq!(
+        bench.sent(),
+        [Command::Keys {
+            serial: "KB1".into(),
+            colors: expected,
+        }]
+    );
+}
+
+#[test]
+fn choosing_an_effect_leaves_per_key_mode() {
+    let mut device = blackwidow();
+    device.keys.as_mut().unwrap().active = true;
+    let mut bench = Bench::new(with(vec![device]));
+    // Daemon tuş renklerini unutur, açılışta geri gönderilir.
+    assert!(matches!(bench.sent().as_slice(), [Command::Keys { .. }]));
+    bench.click("Dalga");
+    assert_eq!(bench.sent(), [effect("KB1", Effect::Wave, blue())]);
+    assert!(bench.harness.query_by_label("Hepsini boya").is_none());
+}
+
+#[test]
+fn a_stale_snapshot_does_not_undo_a_click() {
+    let mut bench = Bench::new(with(vec![blackwidow()]));
+    bench.click("Dalga");
+    // Komut bitmeden gelen yenileme hâlâ eski efekti taşır.
+    bench
+        .updates
+        .send(update(with(vec![blackwidow()]), 0))
+        .unwrap();
+    bench.harness.run();
+    bench.harness.get_by_label("Sağa");
+    // Komut bitince cihazın gerçek durumu gösterilir.
+    bench
+        .updates
+        .send(update(with(vec![blackwidow()]), 1))
+        .unwrap();
+    bench.harness.run();
+    assert!(bench.harness.query_by_label("Sağa").is_none());
+}
+
+#[test]
+fn zones_of_a_mouse_are_set_separately() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click("Logo");
+    bench.click("Spektrum");
+    assert_eq!(
+        bench.sent(),
+        [Command::Effect {
+            serial: "PM1".into(),
+            zone: Zone::Logo,
+            effect: Effect::Spectrum,
+            args: blue(),
+        }]
+    );
+}
+
+#[test]
+fn zero_brightness_offers_to_turn_the_light_on() {
+    let mut device = cobra();
+    device.zones[0].brightness = Some(0.0);
+    let mut bench = Bench::new(with(vec![device]));
+    bench.click("Işığı aç");
+    assert_eq!(
+        bench.sent(),
+        [Command::Brightness {
+            serial: "PM1".into(),
+            zone: Zone::Main,
+            percent: 100.0,
+        }]
+    );
+}
+
+#[test]
+fn removing_the_last_stage_selects_the_one_before_it() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click("Performans");
+    bench.click("Seçiliyi sil");
+    assert_eq!(
+        bench.sent(),
+        [Command::Setting {
+            serial: "PM1".into(),
+            setting: Setting::DpiStages(DpiStages {
+                active: 1,
+                values: vec![(800, 800)],
+            }),
+        }]
+    );
+}
+
+#[test]
+fn a_missing_daemon_can_be_started() {
+    let mut bench = Bench::new(Err(Trouble::NoDaemon));
+    bench.click("Başlat");
+    assert_eq!(bench.sent(), [Command::StartDaemon]);
+}
+
+#[test]
+fn a_failed_command_is_shown() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    let mut failed = update(with(vec![cobra()]), 1);
+    failed.error = Some("cihaz yanıt vermedi".into());
+    bench.updates.send(failed).unwrap();
+    bench.harness.run();
+    bench
+        .harness
+        .get_by_label("Uygulanamadı: cihaz yanıt vermedi");
+}
+
+#[test]
+fn no_device_explains_what_to_check() {
+    let mut bench = Bench::new(with(Vec::new()));
+    bench.click("Yeniden ara");
+    assert_eq!(bench.sent(), [Command::Refresh]);
+}
+
+#[test]
+fn pairing_error_is_shown_and_can_be_retried() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click("Nari, Kulaklığı eşleştir");
+    bench.harness.state_mut().pairing = Pairing::Finished(Err("alıcı yok".into()));
+    bench.harness.run();
+    bench.harness.get_by_label("alıcı yok");
+    bench.harness.get_by_label("Eşleştir");
+}
+
+#[test]
+fn battery_text_reports_unreadable_level() {
+    let battery = Battery {
+        percent: None,
+        charging: false,
+    };
+    assert_eq!(battery_text(battery), "okunamadı");
+}
+
+/// Görünümü elle kontrol etmek için: `cargo test screenshots -- --ignored`
+#[test]
+#[ignore = "GPU gerektirir, .impeccable/review altına yazar"]
+fn screenshots() {
+    let dir = std::path::Path::new(".impeccable/review");
+    std::fs::create_dir_all(dir).unwrap();
+    let shot = |bench: &mut Bench, name: &str| {
+        bench.harness.run();
+        let image = bench.harness.render().unwrap();
+        image.save(dir.join(name).with_extension("png")).unwrap();
+    };
+    let wave = || {
+        let mut device = blackwidow();
+        device.zones[0].current = Some(Effect::Wave);
+        device
+    };
+    let mut bench = Bench::new(with(vec![wave(), cobra()]));
+    shot(&mut bench, "keyboard-wave");
+    bench.click("Yıldız");
+    bench.click("İki renk");
+    shot(&mut bench, "keyboard-starlight-two-colors");
+    bench.click("Tuş tuş");
+    bench.click("Q");
+    shot(&mut bench, "keyboard-per-key");
+    bench.click("Performans");
+    shot(&mut bench, "keyboard-performance");
+
+    let mut bench = Bench::new(with(vec![cobra(), blackwidow()]));
+    shot(&mut bench, "mouse-light");
+    bench.click("Performans");
+    shot(&mut bench, "mouse-performance");
+    bench.click("Nari, Kulaklığı eşleştir");
+    shot(&mut bench, "pairing");
+
+    let mut dark = cobra();
+    dark.zones[0].brightness = Some(0.0);
+    let mut bench = Bench::new(with(vec![dark]));
+    shot(&mut bench, "mouse-brightness-zero");
+
+    let mut bench = Bench::sized(with(vec![wave(), cobra()]), [900.0, 620.0]);
+    shot(&mut bench, "keyboard-small-window");
+    let mut bench = Bench::sized(with(vec![wave(), cobra()]), [1720.0, 1000.0]);
+    shot(&mut bench, "keyboard-large-window");
+    let mut bench = Bench::new(Err(Trouble::NoDaemon));
+    shot(&mut bench, "no-daemon");
+    let mut bench = Bench::new(with(Vec::new()));
+    shot(&mut bench, "no-device");
+}

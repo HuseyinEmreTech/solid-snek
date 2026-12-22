@@ -13,6 +13,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 
+use crate::lang::t;
+
 const RAZER_VENDOR: u32 = 0x1532;
 const DONGLES: [u32; 3] = [0x051A, 0x051C, 0x051E];
 const HEADSETS: [u32; 3] = [0x051B, 0x051D, 0x051F];
@@ -28,19 +30,33 @@ struct HidNode {
 /// Alıcı takılı, kulaklık da USB kablosuyla bağlı ve açık olmalı. Yaklaşık 6 saniye sürer.
 pub fn pair_nari() -> Result<()> {
     let sysfs = Path::new("/sys/class/hidraw");
-    let dongle = find_node(sysfs, &DONGLES)?.context("Nari USB alıcısı bulunamadı")?;
-    let headset = find_node(sysfs, &HEADSETS)?.context(
+    let dongle = find_node(sysfs, &DONGLES)?.context(t(
+        "Nari USB alıcısı bulunamadı",
+        "Nari USB receiver not found",
+    ))?;
+    let headset = find_node(sysfs, &HEADSETS)?.context(t(
         "Nari kulaklık USB'de görünmüyor: kulaklığı şarj kablosuyla bilgisayara bağla ve aç",
-    )?;
+        "Nari headset not found on USB: connect it with its charging cable and turn it on",
+    ))?;
     // İkisi de açılabilmeden komut gönderilmez; yoksa yalnızca biri eşleştirme moduna girer.
     let dongle_file = open(&dongle)?;
     let headset_file = open(&headset)?;
 
-    send_pair_command(&dongle_file, dongle.report_len).context("alıcı komutu kabul etmedi")?;
+    send_pair_command(&dongle_file, dongle.report_len).context(t(
+        "alıcı komutu kabul etmedi",
+        "the receiver rejected the command",
+    ))?;
     sleep(Duration::from_secs(1));
-    send_pair_command(&headset_file, headset.report_len).context("kulaklık komutu kabul etmedi")?;
+    send_pair_command(&headset_file, headset.report_len).context(t(
+        "kulaklık komutu kabul etmedi",
+        "the headset rejected the command",
+    ))?;
     sleep(Duration::from_secs(5));
     Ok(())
+}
+
+pub fn dongle_present() -> bool {
+    find_node(Path::new("/sys/class/hidraw"), &DONGLES).is_ok_and(|node| node.is_some())
 }
 
 fn find_node(sysfs: &Path, products: &[u32]) -> Result<Option<HidNode>> {
@@ -124,11 +140,15 @@ fn open(node: &HidNode) -> Result<File> {
             let error = anyhow::Error::new(error);
             if denied {
                 error.context(format!(
-                    "{} için izin yok: install_files/udev/71-solid-snek.rules kurulmalı",
-                    node.path.display()
+                    "{}: {}",
+                    node.path.display(),
+                    t(
+                        "izin yok, install_files/udev/71-solid-snek.rules kurulmalı",
+                        "no permission, install install_files/udev/71-solid-snek.rules",
+                    )
                 ))
             } else {
-                error.context(format!("{} açılamadı", node.path.display()))
+                error.context(node.path.display().to_string())
             }
         })
 }

@@ -7,7 +7,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -517,19 +516,8 @@ fn key_event(code: KeyCode, value: i32) -> InputEvent {
 
 // Yapılandırma yükleme
 
-fn config_path() -> Result<PathBuf> {
-    let dir = match std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => {
-            let home = std::env::var_os("HOME").context("HOME ortam değişkeni tanımlı değil")?;
-            PathBuf::from(home).join(".config")
-        }
-    };
-    Ok(dir.join("solid-snek").join("remap.toml"))
-}
-
 fn load_engine() -> Result<Engine> {
-    let path = config_path()?;
+    let path = crate::keys::config_dir()?.join("remap.toml");
     let text = fs::read_to_string(&path)
         .with_context(|| format!("yapılandırma okunamadı: {}", path.display()))?;
     let config: Config = toml::from_str(&text)

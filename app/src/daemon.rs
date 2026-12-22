@@ -5,24 +5,31 @@ use std::ops::RangeInclusive;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use zbus::blocking::Connection;
-use zbus::zvariant::DynamicType;
+use zbus::zvariant::{DynamicType, OwnedValue};
+
+use crate::keys::{KeyColors, Store};
+use crate::lang::t;
 
 const BUS: &str = "org.linrazer";
 const ROOT_PATH: &str = "/org/razer";
 const MISC: &str = "razer.device.misc";
 const POWER: &str = "razer.device.power";
 const DPI: &str = "razer.device.dpi";
+const CHROMA: &str = "razer.device.lighting.chroma";
 const GAME_MODE: &str = "razer.device.led.gamemode";
 const MIN_DPI: u16 = 100;
 /// Sürücü bu sınırların dışını sessizce kırpar.
 pub const IDLE_MINUTES: RangeInclusive<u16> = 1..=15;
 pub const LOW_BATTERY_PERCENT: RangeInclusive<u8> = 5..=25;
 pub const MAX_DPI_STAGES: usize = 5;
+/// Tuş adresleri donanımda doğrulanmış klavyeler; başkasında tuş tuş renk önerilmez.
+const PER_KEY_KEYBOARDS: [&str; 1] = ["Razer BlackWidow V4"];
 /// Daemon'ın dalgacık karesi arası, saniye; resmi istemciyle aynı.
 const RIPPLE_INTERVAL: f64 = 0.05;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rgb(pub [u8; 3]);
 
 impl FromStr for Rgb {
@@ -32,7 +39,11 @@ impl FromStr for Rgb {
         let hex = text.strip_prefix('#').unwrap_or(text);
         ensure!(
             hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
-            "renk 44D62C biçiminde olmalı: {text}"
+            "{}: {text}",
+            t(
+                "renk 44D62C biçiminde olmalı",
+                "color must look like 44D62C"
+            )
         );
         let value = u32::from_str_radix(hex, 16)?;
         let [_, r, g, b] = value.to_be_bytes();
@@ -62,12 +73,12 @@ impl Zone {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Main => "Tüm cihaz",
-            Self::Logo => "Logo",
-            Self::Scroll => "Tekerlek",
-            Self::Backlight => "Arka ışık",
-            Self::Left => "Sol",
-            Self::Right => "Sağ",
+            Self::Main => t("Tüm cihaz", "Whole device"),
+            Self::Logo => t("Logo", "Logo"),
+            Self::Scroll => t("Tekerlek", "Wheel"),
+            Self::Backlight => t("Arka ışık", "Backlight"),
+            Self::Left => t("Sol", "Left"),
+            Self::Right => t("Sağ", "Right"),
         }
     }
 
@@ -85,7 +96,7 @@ impl Zone {
 
     fn effect_interface(self) -> &'static str {
         match self {
-            Self::Main => "razer.device.lighting.chroma",
+            Self::Main => CHROMA,
             Self::Logo => "razer.device.lighting.logo",
             Self::Scroll => "razer.device.lighting.scroll",
             Self::Backlight => "razer.device.lighting.backlight",
@@ -138,25 +149,6 @@ impl Effect {
         Self::RippleRandom,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::None => "Kapalı",
-            Self::Static => "Sabit",
-            Self::Spectrum => "Spektrum",
-            Self::Wave => "Dalga",
-            Self::Wheel => "Çark",
-            Self::Reactive => "Tepkili",
-            Self::BreathSingle => "Nefes (tek renk)",
-            Self::BreathDual => "Nefes (iki renk)",
-            Self::BreathRandom => "Nefes (rastgele)",
-            Self::Starlight => "Yıldız ışığı (rastgele)",
-            Self::StarlightSingle => "Yıldız ışığı (tek renk)",
-            Self::StarlightDual => "Yıldız ışığı (iki renk)",
-            Self::Ripple => "Dalgacık",
-            Self::RippleRandom => "Dalgacık (rastgele)",
-        }
-    }
-
     pub fn color_count(self) -> usize {
         match self {
             Self::Static
@@ -184,6 +176,27 @@ impl Effect {
 
     pub fn has_direction(self) -> bool {
         matches!(self, Self::Wave | Self::Wheel)
+    }
+
+    /// Daemon'ın kaydettiği ad. Bu uygulamanın sunmadığı efektlerde (`blinking` gibi) boştur.
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "none" => Self::None,
+            "static" => Self::Static,
+            "spectrum" => Self::Spectrum,
+            "wave" => Self::Wave,
+            "wheel" => Self::Wheel,
+            "reactive" => Self::Reactive,
+            "breathSingle" => Self::BreathSingle,
+            "breathDual" => Self::BreathDual,
+            "breathRandom" => Self::BreathRandom,
+            "starlightRandom" => Self::Starlight,
+            "starlightSingle" => Self::StarlightSingle,
+            "starlightDual" => Self::StarlightDual,
+            "ripple" => Self::Ripple,
+            "rippleRandomColour" => Self::RippleRandom,
+            _ => return None,
+        })
     }
 
     fn interface(self, zone: Zone) -> &'static str {
@@ -239,6 +252,9 @@ impl Default for EffectArgs {
 pub struct ZoneState {
     pub zone: Zone,
     pub effects: Vec<Effect>,
+    /// Bölgenin şu anki efekti; bilinmiyorsa boş.
+    pub current: Option<Effect>,
+    pub args: EffectArgs,
     pub brightness: Option<f64>,
 }
 
@@ -302,6 +318,10 @@ pub struct Device {
     pub dpi: Option<Dpi>,
     pub settings: Settings,
     pub zones: Vec<ZoneState>,
+    /// `tr_TR` gibi; klavye değilse boş.
+    pub layout: Option<String>,
+    /// Yalnızca tuş tuş renk verilebilen klavyelerde doludur.
+    pub keys: Option<KeyColors>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -334,7 +354,27 @@ pub enum Command {
         setting: Setting,
     },
     SyncEffects(bool),
+    Keys {
+        serial: String,
+        colors: KeyColors,
+    },
+    StartDaemon,
 }
+
+/// Daemon'a hiç ulaşılamadı; pencere bunu ayrı bir sayfayla anlatır.
+#[derive(Debug)]
+pub struct DaemonMissing;
+
+impl std::fmt::Display for DaemonMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(t(
+            "OpenRazer daemon çalışmıyor (openrazer-daemon)",
+            "the OpenRazer daemon is not running (openrazer-daemon)",
+        ))
+    }
+}
+
+impl std::error::Error for DaemonMissing {}
 
 /// Cihazın D-Bus'ta sunduğu `arayüz.metot` adları.
 struct Capabilities(HashSet<String>);
@@ -373,7 +413,10 @@ pub struct Client {
 
 impl Client {
     pub fn connect() -> Result<Self> {
-        let connection = Connection::session().context("oturum D-Bus'ına bağlanılamadı")?;
+        let connection = Connection::session().context(t(
+            "oturum D-Bus'ına bağlanılamadı",
+            "could not connect to the session D-Bus",
+        ))?;
         Ok(Self { connection })
     }
 
@@ -389,7 +432,7 @@ impl Client {
         reply
             .body()
             .deserialize()
-            .with_context(|| format!("{method} yanıtı çözülemedi"))
+            .with_context(|| format!("{method}: {}", t("yanıt çözülemedi", "unreadable reply")))
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
@@ -413,8 +456,12 @@ impl Client {
             "Introspect",
             &(),
         )?;
-        let caps = Capabilities::from_xml(&xml)
-            .with_context(|| format!("{serial} cihazının özellikleri okunamadı"))?;
+        let caps = Capabilities::from_xml(&xml).with_context(|| {
+            format!(
+                "{serial}: {}",
+                t("özellikler okunamadı", "unreadable features")
+            )
+        })?;
 
         let battery = caps.has(POWER, "getBattery").then(|| Battery {
             percent: self
@@ -434,16 +481,22 @@ impl Client {
                     .then(|| self.call(&path, interface, &getter, &()).ok())
                     .flatten();
                 let effects = caps.effects(zone);
+                let (current, args) = self.current_effect(&path, &caps, zone);
                 (!effects.is_empty() || brightness.is_some()).then_some(ZoneState {
                     zone,
                     effects,
+                    current,
+                    args,
                     brightness,
                 })
             })
             .collect();
 
+        let name: String = self.call(&path, MISC, "getDeviceName", &())?;
         Ok(Device {
-            name: self.call(&path, MISC, "getDeviceName", &())?,
+            layout: self.read(&path, &caps, MISC, "getKeyboardLayout"),
+            keys: self.keys(&path, &caps, &serial, &name),
+            name,
             kind: self.call(&path, MISC, "getDeviceType", &())?,
             firmware: self.call(&path, MISC, "getFirmware", &()).ok(),
             battery,
@@ -452,6 +505,66 @@ impl Client {
             zones,
             serial,
         })
+    }
+
+    fn current_effect(
+        &self,
+        path: &str,
+        caps: &Capabilities,
+        zone: Zone,
+    ) -> (Option<Effect>, EffectArgs) {
+        let interface = zone.effect_interface();
+        let getter = |name: &str| format!("get{}{name}", zone.infix());
+        let mut args = EffectArgs::default();
+        let effect = self
+            .read::<String>(path, caps, interface, &getter("Effect"))
+            .and_then(|name| Effect::from_name(&name));
+        let colors: Option<Vec<u8>> = self.read(path, caps, interface, &getter("EffectColors"));
+        if let Some([r, g, b, r2, g2, b2, ..]) = colors.as_deref() {
+            args.color = Rgb([*r, *g, *b]);
+            args.color2 = Rgb([*r2, *g2, *b2]);
+        }
+        if let Some(speed) = self.read::<i32>(path, caps, interface, &getter("EffectSpeed")) {
+            args.speed = speed.clamp(1, 4) as u8;
+        }
+        if let Some(direction) = self.read::<i32>(path, caps, interface, &getter("WaveDir")) {
+            args.direction = direction.clamp(1, 2);
+        }
+        (effect, args)
+    }
+
+    fn keys(&self, path: &str, caps: &Capabilities, serial: &str, name: &str) -> Option<KeyColors> {
+        if !PER_KEY_KEYBOARDS.contains(&name) || !caps.has(CHROMA, "setKeyRow") {
+            return None;
+        }
+        let size: Vec<i32> = self.read(path, caps, MISC, "getMatrixDimensions")?;
+        let &[rows, columns] = size.as_slice() else {
+            return None;
+        };
+        let size = (usize::try_from(rows).ok()?, usize::try_from(columns).ok()?);
+        // Dosya okunamazsa renkler boş başlar; hata, kaydetmeye çalışınca gösterilir.
+        let stored = Store::open().ok();
+        Some(
+            stored
+                .and_then(|store| store.get(serial, size).cloned())
+                .unwrap_or_else(|| KeyColors::rainbow(size)),
+        )
+    }
+
+    /// Masaüstü ayarlarında animasyonlar kapatılmış mı.
+    pub fn animations_enabled(&self) -> bool {
+        self.connection
+            .call_method(
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                Some("org.freedesktop.portal.Settings"),
+                "ReadOne",
+                &("org.gnome.desktop.interface", "enable-animations"),
+            )
+            .ok()
+            .and_then(|reply| reply.body().deserialize::<OwnedValue>().ok())
+            .and_then(|value| bool::try_from(value).ok())
+            .unwrap_or(true)
     }
 
     fn settings(&self, path: &str, caps: &Capabilities) -> Settings {
@@ -519,7 +632,12 @@ impl Client {
                 zone,
                 effect,
                 args,
-            } => self.set_effect(serial, *zone, *effect, *args),
+            } => {
+                self.set_effect(serial, *zone, *effect, *args)?;
+                // Eşitleme açıkken efekt bütün klavyelere gider, tuş renkleri hepsinde kalkar.
+                let synced: bool = self.call(ROOT_PATH, "razer.devices", "getSyncEffects", &())?;
+                Store::open()?.deactivate((!synced).then_some(serial.as_str()))
+            }
             Command::Brightness {
                 serial,
                 zone,
@@ -527,7 +645,11 @@ impl Client {
             } => {
                 ensure!(
                     (0.0..=100.0).contains(percent),
-                    "parlaklık 0 ile 100 arasında olmalı"
+                    "{}",
+                    t(
+                        "parlaklık 0 ile 100 arasında olmalı",
+                        "brightness must be between 0 and 100"
+                    )
                 );
                 self.call(
                     &device_path(serial),
@@ -544,7 +666,23 @@ impl Client {
             Command::SyncEffects(enabled) => {
                 self.call(ROOT_PATH, "razer.devices", "syncEffects", enabled)
             }
+            Command::Keys { serial, colors } => self.set_keys(serial, colors),
+            Command::StartDaemon => start_daemon(),
         }
+    }
+
+    fn set_keys(&self, serial: &str, colors: &KeyColors) -> Result<()> {
+        let path = device_path(serial);
+        for (row, cells) in colors.rows.iter().enumerate() {
+            let last = cells.len().checked_sub(1).context("boş satır")?;
+            let mut payload = vec![u8::try_from(row)?, 0, u8::try_from(last)?];
+            payload.extend(cells.iter().flat_map(|color| color.0));
+            self.call::<_, ()>(&path, CHROMA, "setKeyRow", &payload)?;
+        }
+        self.call::<_, ()>(&path, CHROMA, "setCustom", &())?;
+        let mut colors = colors.clone();
+        colors.active = true;
+        Store::open()?.put(serial, colors)
     }
 
     fn set(&self, path: &str, setting: &Setting) -> Result<()> {
@@ -558,14 +696,22 @@ impl Client {
             Setting::IdleMinutes(minutes) => {
                 ensure!(
                     IDLE_MINUTES.contains(minutes),
-                    "uyku süresi 1 ile 15 dakika arasında olmalı"
+                    "{}",
+                    t(
+                        "uyku süresi 1 ile 15 dakika arasında olmalı",
+                        "sleep time must be 1 to 15 minutes"
+                    )
                 );
                 self.call(path, POWER, "setIdleTime", &(minutes * 60))
             }
             Setting::LowBattery(percent) => {
                 ensure!(
                     LOW_BATTERY_PERCENT.contains(percent),
-                    "düşük pil eşiği %5 ile %25 arasında olmalı"
+                    "{}",
+                    t(
+                        "düşük pil eşiği %5 ile %25 arasında olmalı",
+                        "low battery level must be 5% to 25%"
+                    )
                 );
                 self.call(path, POWER, "setLowBatteryThreshold", percent)
             }
@@ -573,8 +719,16 @@ impl Client {
     }
 
     fn set_effect(&self, serial: &str, zone: Zone, effect: Effect, args: EffectArgs) -> Result<()> {
-        ensure!((1..=4).contains(&args.speed), "hız 1 ile 4 arasında olmalı");
-        ensure!((1..=2).contains(&args.direction), "yön 1 veya 2 olmalı");
+        ensure!(
+            (1..=4).contains(&args.speed),
+            "{}",
+            t("hız 1 ile 4 arasında olmalı", "speed must be 1 to 4")
+        );
+        ensure!(
+            (1..=2).contains(&args.direction),
+            "{}",
+            t("yön 1 veya 2 olmalı", "direction must be 1 or 2")
+        );
         let path = device_path(serial);
         let interface = effect.interface(zone);
         let method = effect.method(zone);
@@ -611,7 +765,8 @@ impl Dpi {
         let y = y.unwrap_or(x);
         ensure!(
             range.contains(&x) && range.contains(&y),
-            "DPI {MIN_DPI} ile {} arasında olmalı",
+            "{} {MIN_DPI}-{}",
+            t("DPI şu aralıkta olmalı:", "DPI must be in"),
             self.max
         );
         Ok((x, if self.single_axis { 0 } else { y }))
@@ -626,11 +781,16 @@ impl DpiStages {
     fn check(&self) -> Result<()> {
         ensure!(
             (1..=MAX_DPI_STAGES).contains(&self.values.len()),
-            "en az 1, en çok {MAX_DPI_STAGES} DPI kademesi olmalı"
+            "{} 1-{MAX_DPI_STAGES}",
+            t("DPI kademesi sayısı:", "number of DPI stages must be")
         );
         ensure!(
             (1..=self.values.len()).contains(&usize::from(self.active)),
-            "etkin kademe 1 ile {} arasında olmalı",
+            "{} 1-{}",
+            t(
+                "etkin kademe şu aralıkta olmalı:",
+                "active stage must be in"
+            ),
             self.values.len()
         );
         Ok(())
@@ -648,9 +808,13 @@ pub fn find_device<'a>(devices: &'a [Device], query: &str) -> Result<&'a Device>
         .filter(|device| device.name.to_lowercase().contains(&needle));
     match (matches.next(), matches.next()) {
         (Some(device), None) => Ok(device),
-        (None, _) => bail!("\"{query}\" ile eşleşen cihaz yok"),
+        (None, _) => bail!("{}: {query}", t("eşleşen cihaz yok", "no matching device")),
         (Some(first), Some(second)) => bail!(
-            "\"{query}\" birden fazla cihazla eşleşiyor: {}, {}",
+            "{}: {}, {}",
+            t(
+                "birden fazla cihaz eşleşiyor",
+                "more than one device matches"
+            ),
             first.name,
             second.name
         ),
@@ -662,18 +826,33 @@ fn device_path(serial: &str) -> String {
 }
 
 fn explain(error: zbus::Error) -> anyhow::Error {
-    let hint = match &error {
-        zbus::Error::MethodError(name, _, _) => match name.as_str() {
-            "org.freedesktop.DBus.Error.ServiceUnknown" => {
-                "OpenRazer daemon çalışmıyor (openrazer-daemon)"
+    if let zbus::Error::MethodError(name, _, _) = &error {
+        match name.as_str() {
+            "org.freedesktop.DBus.Error.ServiceUnknown" => return DaemonMissing.into(),
+            // Asıl hata Python izi içerebildiği için kullanıcıya yalnızca açıklaması gösterilir.
+            "org.freedesktop.DBus.Error.UnknownMethod" => {
+                return anyhow::Error::msg(t(
+                    "cihaz bu özelliği desteklemiyor",
+                    "the device does not support this",
+                ));
             }
-            "org.freedesktop.DBus.Error.UnknownMethod" => "cihaz bu özelliği desteklemiyor",
-            _ => return error.into(),
-        },
-        _ => return error.into(),
-    };
-    // Asıl hata Python izi içerebildiği için kullanıcıya yalnızca açıklaması gösterilir.
-    anyhow::Error::msg(hint)
+            _ => {}
+        }
+    }
+    error.into()
+}
+
+fn start_daemon() -> Result<()> {
+    let output = std::process::Command::new("systemctl")
+        .args(["--user", "start", "openrazer-daemon.service"])
+        .output()
+        .context("systemctl")?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -690,7 +869,21 @@ mod tests {
             dpi: None,
             settings: Settings::default(),
             zones: Vec::new(),
+            layout: None,
+            keys: None,
         }
+    }
+
+    #[test]
+    fn every_offered_effect_except_custom_is_recognised_when_read_back() {
+        // Daemon kaydettiği adı metot adından türetir: setStarlightSingle → starlightSingle.
+        for effect in Effect::ALL {
+            let method = effect.method(Zone::Main);
+            let name = method.trim_start_matches("set");
+            let name = name[..1].to_lowercase() + &name[1..];
+            assert_eq!(Effect::from_name(&name), Some(effect), "{name}");
+        }
+        assert_eq!(Effect::from_name("blinking"), None);
     }
 
     #[test]

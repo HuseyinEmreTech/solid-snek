@@ -2,8 +2,12 @@
 
 mod daemon;
 mod gui;
+mod keys;
+mod lang;
 mod pairing;
+mod preview;
 mod remap;
+mod theme;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -11,6 +15,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use daemon::{
     Client, Command, Device, DpiStages, Effect, EffectArgs, Rgb, Setting, Zone, find_device,
 };
+use lang::t;
 use remap::RemapArgs;
 
 /// Razer cihazlarını yönetir. Komut verilmezse pencere açılır.
@@ -97,9 +102,15 @@ enum Switch {
 fn main() -> Result<()> {
     match Cli::parse().action {
         Some(Action::PairNari) => {
-            println!("Eşleştiriliyor, 6 saniye bekle...");
+            println!(
+                "{}",
+                t(
+                    "Eşleştiriliyor, 6 saniye bekle...",
+                    "Pairing, wait 6 seconds..."
+                )
+            );
             pairing::pair_nari()?;
-            println!("{}", gui::PAIR_SENT);
+            println!("{}", gui::pair_sent());
             Ok(())
         }
         Some(Action::Daemon(action)) => run(action),
@@ -114,7 +125,7 @@ fn run(action: DaemonAction) -> Result<()> {
     let command = match action {
         DaemonAction::List => {
             if devices.is_empty() {
-                println!("Cihaz bulunamadı.");
+                println!("{}", t("Cihaz bulunamadı.", "No device found."));
             }
             devices.iter().for_each(print_device);
             return Ok(());
@@ -153,7 +164,14 @@ fn run(action: DaemonAction) -> Result<()> {
         DaemonAction::Dpi { device, x, y } => {
             let device = find_device(&devices, &device)?;
             let dpi = device.dpi.with_context(|| {
-                format!("{} DPI desteklemiyor ya da şu an okunamıyor", device.name)
+                format!(
+                    "{}: {}",
+                    device.name,
+                    t(
+                        "DPI yok ya da şu an okunamıyor",
+                        "no DPI or not readable now"
+                    )
+                )
             })?;
             let (x, y) = dpi.target(x, y)?;
             Command::Dpi {
@@ -169,7 +187,14 @@ fn run(action: DaemonAction) -> Result<()> {
         } => {
             let device = find_device(&devices, &device)?;
             let dpi = device.dpi.with_context(|| {
-                format!("{} DPI desteklemiyor ya da şu an okunamıyor", device.name)
+                format!(
+                    "{}: {}",
+                    device.name,
+                    t(
+                        "DPI yok ya da şu an okunamıyor",
+                        "no DPI or not readable now"
+                    )
+                )
             })?;
             let values = values
                 .into_iter()
@@ -182,8 +207,9 @@ fn run(action: DaemonAction) -> Result<()> {
             if let Some(rate) = &device.settings.poll_rate {
                 ensure!(
                     rate.supported.contains(&hz),
-                    "{} şu hızları destekliyor: {:?}",
+                    "{}: {} {:?}",
                     device.name,
+                    t("desteklenen hızlar", "supported rates"),
                     rate.supported
                 );
             }
@@ -216,10 +242,16 @@ fn setting(device: &Device, setting: Setting) -> Command {
 fn print_device(device: &Device) {
     println!("{} [{}] {}", device.name, device.kind, device.serial);
     if let Some(battery) = device.battery {
-        println!("  Pil: {}", gui::battery_text(battery));
+        println!("  {}: {}", t("Pil", "Battery"), gui::battery_text(battery));
     }
     if let Some(dpi) = device.dpi {
-        println!("  DPI: {} x {} (en çok {})", dpi.x, dpi.y, dpi.max);
+        println!(
+            "  DPI: {} x {} ({} {})",
+            dpi.x,
+            dpi.y,
+            t("en çok", "max"),
+            dpi.max
+        );
     }
     let settings = &device.settings;
     if let Some(stages) = &settings.dpi_stages {
@@ -235,30 +267,50 @@ fn print_device(device: &Device) {
             })
             .collect();
         println!(
-            "  DPI kademeleri: {} (etkin: {}.)",
+            "  {}: {} ({}: {}.)",
+            t("DPI kademeleri", "DPI stages"),
             values.join(", "),
+            t("etkin", "active"),
             stages.active
         );
     }
     if let Some(rate) = &settings.poll_rate {
         println!(
-            "  Tepki hızı: {} Hz (seçenekler: {:?})",
-            rate.hz, rate.supported
+            "  {}: {} Hz {:?}",
+            t("Tepki hızı", "Polling rate"),
+            rate.hz,
+            rate.supported
         );
     }
     if let Some(enabled) = settings.game_mode {
-        println!("  Oyun modu: {}", if enabled { "açık" } else { "kapalı" });
+        println!(
+            "  {}: {}",
+            t("Oyun modu", "Game mode"),
+            if enabled {
+                t("açık", "on")
+            } else {
+                t("kapalı", "off")
+            }
+        );
     }
     if let Some(minutes) = settings.idle_minutes {
-        println!("  Uyku süresi: {minutes} dk");
+        println!(
+            "  {}: {minutes} {}",
+            t("Uyku süresi", "Sleep after"),
+            t("dk", "min")
+        );
     }
     if let Some(percent) = settings.low_battery {
-        println!("  Düşük pil eşiği: %{percent}");
+        println!(
+            "  {}: {}",
+            t("Düşük pil eşiği", "Low battery level"),
+            gui::percent_text(percent.into())
+        );
     }
     for state in &device.zones {
-        let brightness = state
-            .brightness
-            .map_or_else(String::new, |percent| format!(" %{percent:.0}"));
+        let brightness = state.brightness.map_or_else(String::new, |percent| {
+            format!(" {}", gui::percent_text(percent))
+        });
         let effects: Vec<String> = state
             .effects
             .iter()
