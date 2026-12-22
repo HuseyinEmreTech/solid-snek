@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::{self, sleep};
@@ -20,6 +20,7 @@ use crate::keys::show;
 use crate::lang::t;
 use crate::pairing::{self, HEADSET_ID, Headset};
 use crate::preferences::Preferences;
+use crate::tray_icon::{Entry, IconFiles, Kind};
 
 const TRAY_BUS: &str = "io.github.HuseyinEmreTech.SolidSnek.Tray";
 const WINDOW_BUS: &str = "io.github.HuseyinEmreTech.SolidSnek";
@@ -30,6 +31,10 @@ const FAST_TICK: Duration = Duration::from_millis(500);
 const READ_INTERVAL: Duration = Duration::from_secs(60);
 const LIGHT_INTERVAL: Duration = Duration::from_secs(30);
 const EXTENSION_UUID: &str = "appindicatorsupport@rgcjonas.gmail.com";
+const USB_ROOT: &str = "/sys/bus/usb/devices";
+const REREAD_DELAY: Duration = Duration::from_secs(4);
+const ANIM_INTERVAL: Duration = Duration::from_millis(500);
+const WIDE_SIZE: usize = 22;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Host {
@@ -41,13 +46,13 @@ pub enum Host {
 
 #[derive(Debug, Clone, Default)]
 struct Readings {
-    devices: Vec<(String, String, Battery)>,
+    devices: Vec<(String, String, String, Battery)>,
     headset: Option<Headset>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct View {
-    devices: Vec<(String, String, Battery)>,
+    devices: Vec<(String, String, String, Battery)>,
     headset: Option<Headset>,
     window_open: bool,
 }
@@ -57,7 +62,7 @@ impl View {
         let devices = readings
             .devices
             .iter()
-            .filter(|(serial, _, _)| !hidden.contains(serial))
+            .filter(|(serial, _, _, _)| !hidden.contains(serial))
             .cloned()
             .collect();
         let headset = readings
@@ -75,7 +80,7 @@ impl View {
         let mut lines: Vec<String> = self
             .devices
             .iter()
-            .map(|(_, name, battery)| {
+            .map(|(_, name, _, battery)| {
                 format!(
                     "{}: {}",
                     name.strip_prefix("Razer ").unwrap_or(name),
@@ -98,39 +103,64 @@ impl View {
         lines
     }
 
-    fn lowest(&self) -> Option<(f64, bool)> {
-        let mut lowest: Option<(f64, bool)> = None;
-        let mut consider = |percent: f64, charging: bool| {
-            if lowest.is_none_or(|(low, _)| percent < low) {
-                lowest = Some((percent, charging));
-            }
-        };
-        for (_, _, battery) in &self.devices {
-            if let Some(percent) = battery.percent {
-                consider(percent, battery.charging);
+    fn entries(&self) -> Vec<Entry> {
+        let mut entries: Vec<Entry> = self
+            .devices
+            .iter()
+            .map(|(_, _, kind, battery)| Entry {
+                kind: Kind::parse(kind),
+                battery: Some(*battery),
+            })
+            .collect();
+        if let Some(headset) = &self.headset {
+            entries.push(Entry {
+                kind: Kind::Headset,
+                battery: headset.battery,
+            });
+        }
+        entries
+    }
+
+    fn lowest_entry(&self) -> Option<Entry> {
+        let entries = self.entries();
+        let mut lowest: Option<(f64, Entry)> = None;
+        for &entry in &entries {
+            if let Some(percent) = entry.percent()
+                && lowest.as_ref().is_none_or(|(low, _)| percent < *low)
+            {
+                lowest = Some((percent, entry));
             }
         }
-        if let Some(Headset {
-            battery:
-                Some(Battery {
-                    percent: Some(percent),
-                    charging,
-                }),
-            ..
-        }) = &self.headset
-        {
-            consider(*percent, *charging);
+        lowest
+            .map(|(_, entry)| entry)
+            .or_else(|| entries.first().copied())
+    }
+
+    fn lowest(&self) -> Option<(f64, bool)> {
+        let mut lowest: Option<(f64, bool)> = None;
+        for entry in self.entries() {
+            if let Some(percent) = entry.percent() {
+                let charging = entry.charging();
+                if lowest.is_none_or(|(low, _)| percent < low) {
+                    lowest = Some((percent, charging));
+                }
+            }
         }
         lowest
     }
 }
 
-fn read() -> Readings {
-    let devices = Client::connect()
-        .and_then(|client| client.batteries())
+fn read() -> (Readings, bool) {
+    let client = Client::connect().ok();
+    let devices = client
+        .as_ref()
+        .and_then(|client| client.batteries().ok())
         .unwrap_or_default();
+    let animations = client
+        .as_ref()
+        .is_none_or(|client| client.animations_enabled());
     let headset = pairing::headset_status();
-    Readings { devices, headset }
+    (Readings { devices, headset }, animations)
 }
 
 enum ExtensionInfo {
@@ -156,6 +186,13 @@ pub fn host() -> Host {
         ExtensionInfo::State(1.0) => Host::Present,
         ExtensionInfo::State(_) => Host::ExtensionOff,
     }
+}
+
+fn shows_wide_icon(connection: &Connection) -> bool {
+    let gnome = std::env::var("XDG_CURRENT_DESKTOP")
+        .is_ok_and(|desktop| desktop.to_ascii_lowercase().contains("gnome"))
+        || has_owner(connection, "org.gnome.Shell");
+    gnome && matches!(extension_info(connection), ExtensionInfo::State(1.0))
 }
 
 fn extension_info(connection: &Connection) -> ExtensionInfo {
@@ -215,9 +252,54 @@ pub fn enable_extension() -> Result<()> {
 struct StatusTray {
     view: View,
     connection: Connection,
+    wide: bool,
+    animations: bool,
+    frame: usize,
+    files: IconFiles,
+    icon_file: Option<PathBuf>,
 }
 
 impl StatusTray {
+    fn new(view: View, connection: Connection, wide: bool, animations: bool, frame: usize) -> Self {
+        let mut tray = Self {
+            view,
+            connection,
+            wide,
+            animations,
+            frame,
+            files: IconFiles::new(icon_dir()),
+            icon_file: None,
+        };
+        tray.refresh_icon();
+        tray
+    }
+
+    fn refresh_icon(&mut self) {
+        if !self.wide {
+            self.icon_file = None;
+            self.files.clear();
+            return;
+        }
+        let entries = self.view.entries();
+        if entries.is_empty() {
+            self.icon_file = None;
+            self.files.clear();
+            return;
+        }
+        let image = crate::tray_icon::render_wide(&entries, WIDE_SIZE, self.frame, self.animations);
+        let written = crate::tray_icon::encode_png(&image)
+            .map_err(anyhow::Error::from)
+            .and_then(|png| self.files.show(&png).map_err(anyhow::Error::from));
+        match written {
+            Ok(path) => self.icon_file = Some(path),
+            Err(error) => {
+                eprintln!("{error:#}");
+                self.icon_file = None;
+                self.files.clear();
+            }
+        }
+    }
+
     fn open_window(&mut self) {
         if self.view.window_open || has_owner(&self.connection, WINDOW_BUS) {
             return;
@@ -237,9 +319,29 @@ impl ksni::Tray for StatusTray {
         TITLE.into()
     }
 
+    fn icon_name(&self) -> String {
+        self.icon_file
+            .as_ref()
+            .map_or_else(String::new, |path| path.to_string_lossy().into_owned())
+    }
+
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let level = self.view.lowest();
-        vec![icon(22, level), icon(44, level)]
+        if self.wide && self.icon_file.is_some() {
+            return Vec::new();
+        }
+        let entry = self.view.lowest_entry();
+        [22usize, 44]
+            .into_iter()
+            .map(|size| {
+                let image = crate::tray_icon::render_square(
+                    entry.as_ref(),
+                    size,
+                    self.frame,
+                    self.animations,
+                );
+                to_icon(&image)
+            })
+            .collect()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
@@ -251,6 +353,9 @@ impl ksni::Tray for StatusTray {
     }
 
     fn x_ayatana_label(&self) -> String {
+        if self.wide && self.icon_file.is_some() {
+            return String::new();
+        }
         self.view.lowest().map_or_else(String::new, |(percent, _)| {
             crate::gui::percent_text(percent)
         })
@@ -314,9 +419,16 @@ pub fn run() -> Result<()> {
     }
 
     let mut readings = Readings::default();
+    let mut animations = true;
     let mut next_read = Instant::now();
+    let mut usb = razer_usb(Path::new(USB_ROOT));
+    let mut reread_at: Option<Instant> = None;
+    let wide = shows_wide_icon(&connection);
+    let mut frame = 0usize;
+    let mut next_frame = Instant::now();
+    let mut animating = false;
     let mut handle: Option<ksni::blocking::Handle<StatusTray>> = None;
-    let mut shown: Option<View> = None;
+    let mut shown: Option<(View, usize, bool)> = None;
     let mut player: Option<Player> = None;
     let mut playing: Option<Scene> = None;
     let mut snapshot: Option<Snapshot> = None;
@@ -342,30 +454,67 @@ pub fn run() -> Result<()> {
         let now = Instant::now();
         let window_open = has_owner(&connection, WINDOW_BUS);
         if preferences.tray {
-            if now >= next_read {
-                readings = read();
+            let current_usb = razer_usb(Path::new(USB_ROOT));
+            if current_usb != usb {
+                usb = current_usb;
+                reread_at = Some(now + REREAD_DELAY);
+            }
+            let usb_due = reread_at.is_some_and(|at| now >= at);
+            if now >= next_read || usb_due {
+                if usb_due {
+                    reread_at = None;
+                }
+                (readings, animations) = read();
                 next_read = now + READ_INTERVAL;
             }
             let view = View::new(&readings, &preferences.hidden, window_open);
-            if shown.as_ref() != Some(&view) {
+            let entries = view.entries();
+            let visible_charging = if wide {
+                crate::tray_icon::any_charging(&entries)
+            } else {
+                view.lowest().is_some_and(|(_, charging)| charging)
+            };
+            let animate = animations && visible_charging;
+            if animate {
+                if !animating {
+                    frame = 0;
+                    next_frame = now + ANIM_INTERVAL;
+                }
+                if now >= next_frame {
+                    frame = (frame + 1) % crate::tray_icon::FRAMES;
+                    next_frame = now + ANIM_INTERVAL;
+                }
+            } else {
+                frame = 0;
+            }
+            animating = animate;
+            let key = (view.clone(), frame, animations);
+            if shown.as_ref() != Some(&key) {
                 if let Some(handle) = &handle {
-                    handle.update(|tray| tray.view = view.clone());
+                    let next_view = view.clone();
+                    handle.update(move |tray| {
+                        tray.view = next_view;
+                        tray.frame = frame;
+                        tray.animations = animations;
+                        tray.refresh_icon();
+                    });
                 } else {
-                    let tray = StatusTray {
-                        view: view.clone(),
-                        connection: connection.clone(),
-                    };
+                    let tray =
+                        StatusTray::new(view.clone(), connection.clone(), wide, animations, frame);
                     let spawned = tray.assume_sni_available(true).spawn().context(t(
                         "tepsi simgesi başlatılamadı",
                         "could not start the tray icon",
                     ))?;
                     handle = Some(spawned);
                 }
-                shown = Some(view);
+                shown = Some(key);
             }
-        } else if let Some(handle) = handle.take() {
-            handle.shutdown().wait();
-            shown = None;
+        } else {
+            animating = false;
+            if let Some(handle) = handle.take() {
+                handle.shutdown().wait();
+                shown = None;
+            }
         }
         if window_open {
             if playing.take().is_some()
@@ -437,7 +586,7 @@ pub fn run() -> Result<()> {
                 snapshot = Some(new_snapshot);
             }
         }
-        sleep(if preferences.background {
+        sleep(if preferences.background || animating {
             FAST_TICK
         } else {
             TICK
@@ -607,66 +756,47 @@ fn turn_off() {
     }
 }
 
-fn icon(size: usize, level: Option<(f64, bool)>) -> ksni::Icon {
-    const GREY: [u8; 4] = [0xFF, 0x9A, 0x9A, 0x9A];
-    const GREEN: [u8; 4] = [0xFF, 0x44, 0xD6, 0x2C];
-    const YELLOW: [u8; 4] = [0xFF, 0xFF, 0xD0, 0x00];
-    const RED: [u8; 4] = [0xFF, 0xFF, 0x3B, 0x30];
-    const CYAN: [u8; 4] = [0xFF, 0x00, 0xB7, 0xFF];
-
-    let mut data = vec![0; size * size * 4];
-    let mut put = |x: usize, y: usize, color: [u8; 4]| {
-        if x < size && y < size {
-            let at = (y * size + x) * 4;
-            data[at..at + 4].copy_from_slice(&color);
-        }
+fn razer_usb(root: &Path) -> Vec<(String, String)> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
     };
-    let stroke = (size / 11).max(1);
-    let body_right = size - stroke;
-    let top = size * 5 / 22;
-    let body_height = size * 12 / 22;
-    let bottom = top + body_height;
-    let inner_left = stroke;
-    let inner_right = body_right - stroke;
-    let inner_top = top + stroke;
-    let inner_bottom = bottom - stroke;
-    let nub_height = body_height / 3;
-    let nub_top = top + (body_height - nub_height) / 2;
-
-    for y in nub_top..nub_top + nub_height {
-        for x in body_right..size {
-            put(x, y, GREY);
-        }
-    }
-    for y in top..bottom {
-        for x in 0..body_right {
-            let edge = x < stroke || x >= inner_right || y < inner_top || y >= inner_bottom;
-            if edge {
-                put(x, y, GREY);
-            }
-        }
-    }
-    if let Some((percent, charging)) = level {
-        let color = if charging {
-            CYAN
-        } else if percent <= 15.0 {
-            RED
-        } else if percent <= 30.0 {
-            YELLOW
-        } else {
-            GREEN
+    let mut devices = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(vendor) = fs::read_to_string(dir.join("idVendor")) else {
+            continue;
         };
-        let inner_width = inner_right - inner_left;
-        let filled = ((percent.clamp(0.0, 100.0) / 100.0) * inner_width as f64).round() as usize;
-        for y in inner_top..inner_bottom {
-            for x in inner_left..inner_left + filled.min(inner_width) {
-                put(x, y, color);
-            }
+        if !vendor.trim().eq_ignore_ascii_case("1532") {
+            continue;
         }
+        let product = fs::read_to_string(dir.join("idProduct")).unwrap_or_default();
+        devices.push((
+            entry.file_name().to_string_lossy().into_owned(),
+            product.trim().to_ascii_lowercase(),
+        ));
+    }
+    devices.sort();
+    devices
+}
+
+fn icon_dir() -> PathBuf {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    runtime.map_or_else(
+        || std::env::temp_dir().join(format!("solid-snek-{}", std::process::id())),
+        |dir| dir.join("solid-snek"),
+    )
+}
+
+fn to_icon(image: &crate::tray_icon::Image) -> ksni::Icon {
+    let mut data = Vec::with_capacity(image.data.len());
+    for pixel in image.data.as_chunks::<4>().0 {
+        data.extend_from_slice(&[pixel[3], pixel[0], pixel[1], pixel[2]]);
     }
     ksni::Icon {
-        width: size as i32,
-        height: size as i32,
+        width: image.width as i32,
+        height: image.height as i32,
         data,
     }
 }
@@ -675,27 +805,25 @@ fn icon(size: usize, level: Option<(f64, bool)>) -> ksni::Icon {
 mod tests {
     use super::*;
 
-    fn opaque(icon: &ksni::Icon) -> usize {
-        icon.data
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|p| p[3] != 0)
-            .count()
-    }
-
     #[test]
-    fn icon_has_expected_size_and_fills_proportionally() {
-        for size in [22, 44] {
-            assert_eq!(icon(size, None).data.len(), size * size * 4);
-        }
-        let fuller = icon(22, Some((80.0, false)));
-        let emptier = icon(22, Some((20.0, false)));
-        assert!(opaque(&fuller) > opaque(&emptier));
-
-        let half = icon(22, Some((50.0, false)));
-        let at = (11 * 22 + 2) * 4;
-        assert_eq!(half.data[at..at + 4], [0xFF, 0x44, 0xD6, 0x2C]);
+    fn square_icon_converts_to_argb_pixmap() {
+        let entry = Entry {
+            kind: Kind::Mouse,
+            battery: Some(Battery {
+                percent: Some(50.0),
+                charging: false,
+            }),
+        };
+        let image = crate::tray_icon::render_square(Some(&entry), 22, 0, false);
+        let icon = to_icon(&image);
+        assert_eq!((icon.width, icon.height), (22, 22));
+        assert_eq!(icon.data.len(), 22 * 22 * 4);
+        assert!(
+            icon.data
+                .as_chunks::<4>()
+                .0
+                .contains(&[0xFF, 0x44, 0xD6, 0x2C])
+        );
     }
 
     #[test]
@@ -704,6 +832,7 @@ mod tests {
             devices: vec![(
                 "A1".into(),
                 "Razer Mouse".into(),
+                "mouse".into(),
                 Battery {
                     percent: Some(80.0),
                     charging: false,
@@ -722,6 +851,29 @@ mod tests {
         let view = View::new(&readings, &[HEADSET_ID.into()], false);
         assert_eq!(view.lowest(), Some((80.0, false)));
         assert!(view.headset.is_none());
+    }
+
+    #[test]
+    fn usb_detection_notices_razer_changes() {
+        let root = std::env::temp_dir().join(format!("solid-snek-usb-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let device = |name: &str, vendor: &str, product: &str| {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("idVendor"), vendor).unwrap();
+            fs::write(dir.join("idProduct"), product).unwrap();
+        };
+        device("1-1", "1532\n", "0084\n");
+        device("1-2", "1234\n", "0001\n");
+        let first = razer_usb(&root);
+        assert_eq!(first, vec![("1-1".to_owned(), "0084".to_owned())]);
+        device("1-3", "1532\n", "0537\n");
+        let changed = razer_usb(&root);
+        assert_ne!(changed, first);
+        assert_eq!(changed.len(), 2);
+        fs::remove_dir_all(root.join("1-1")).unwrap();
+        assert_ne!(razer_usb(&root), changed);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

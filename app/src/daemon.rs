@@ -520,8 +520,8 @@ impl Client {
         })
     }
 
-    /// Pil sunan cihazlar: (seri numarası, ad, pil).
-    pub fn batteries(&self) -> Result<Vec<(String, String, Battery)>> {
+    /// Pil sunan cihazlar: (seri numarası, ad, tür, pil).
+    pub fn batteries(&self) -> Result<Vec<(String, String, String, Battery)>> {
         let mut batteries = Vec::new();
         for serial in self.serials()? {
             let path = device_path(&serial);
@@ -530,7 +530,8 @@ impl Client {
                 continue;
             };
             let name: String = self.call(&path, MISC, "getDeviceName", &())?;
-            batteries.push((serial, name, battery));
+            let kind: String = self.call(&path, MISC, "getDeviceType", &())?;
+            batteries.push((serial, name, kind, battery));
         }
         Ok(batteries)
     }
