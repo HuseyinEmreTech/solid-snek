@@ -62,10 +62,10 @@ pub fn rail_item(
     painter.rect_filled(rect, 8.0, fill);
     let text = if let Some(texture) = picture {
         let square = Rect::from_min_size(
-            pos2(rect.left() + 12.0, rect.center().y - 19.0),
-            vec2(38.0, 38.0),
+            pos2(rect.left() + 10.0, rect.center().y - 16.0),
+            vec2(32.0, 32.0),
         );
-        let size = super::pictures::fit(texture, vec2(38.0, 38.0));
+        let size = super::pictures::fit(texture, vec2(32.0, 32.0));
         super::pictures::paint(
             ui,
             Rect::from_center_size(square.center(), size),
@@ -73,8 +73,8 @@ pub fn rail_item(
             6,
         );
         Rect::from_min_max(
-            pos2(square.right() + 10.0, rect.top() + 10.0),
-            pos2(rect.right() - 12.0, rect.bottom() - 10.0),
+            pos2(square.right() + 8.0, rect.top() + 10.0),
+            pos2(rect.right() - 8.0, rect.bottom() - 10.0),
         )
     } else {
         rect.shrink2(vec2(12.0, 10.0))
