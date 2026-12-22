@@ -324,10 +324,11 @@ fn battery_text_reports_unreadable_level() {
 }
 
 /// Görünümü elle kontrol etmek için: `cargo test screenshots -- --ignored`
+/// İngilizcesi için başına `SNEK_TEST_ENGLISH=1` eklenir.
 #[test]
 #[ignore = "GPU gerektirir, .impeccable/review altına yazar"]
 fn screenshots() {
-    let dir = std::path::Path::new(".impeccable/review");
+    let dir = std::path::Path::new(t(".impeccable/review", ".impeccable/review/en"));
     std::fs::create_dir_all(dir).unwrap();
     let shot = |bench: &mut Bench, name: &str| {
         bench.harness.run();
@@ -341,20 +342,20 @@ fn screenshots() {
     };
     let mut bench = Bench::new(with(vec![wave(), cobra()]));
     shot(&mut bench, "keyboard-wave");
-    bench.click("Yıldız");
-    bench.click("İki renk");
+    bench.click(t("Yıldız", "Starlight"));
+    bench.click(t("İki renk", "Two colors"));
     shot(&mut bench, "keyboard-starlight-two-colors");
-    bench.click("Tuş tuş");
+    bench.click(t("Tuş tuş", "Per key"));
     bench.click("Q");
     shot(&mut bench, "keyboard-per-key");
-    bench.click("Performans");
+    bench.click(t("Performans", "Performance"));
     shot(&mut bench, "keyboard-performance");
 
     let mut bench = Bench::new(with(vec![cobra(), blackwidow()]));
     shot(&mut bench, "mouse-light");
-    bench.click("Performans");
+    bench.click(t("Performans", "Performance"));
     shot(&mut bench, "mouse-performance");
-    bench.click("Nari, Kulaklığı eşleştir");
+    bench.click(t("Nari, Kulaklığı eşleştir", "Nari, Pair the headset"));
     shot(&mut bench, "pairing");
 
     let mut dark = cobra();
