@@ -15,7 +15,7 @@ use crate::daemon::{
     Battery, Client, Command, DaemonMissing, Device, Effect, EffectArgs, Rgb, Settings, Snapshot,
     Zone, ZoneState,
 };
-use crate::desk::{self, Desk, Item, Scene, Show, effect_command};
+use crate::desk::{self, Desk, Item, Scene, Show, Tempo, effect_command};
 use crate::keys::{KeyColors, Keyboard};
 use crate::lang::{fill, set as set_lang, t};
 use crate::pairing::{self, Headset};
@@ -24,7 +24,7 @@ use crate::preview::{self, Kind, Light, Pattern, Track, WHOLE};
 use crate::theme;
 use crate::tray::{self, Host};
 use widgets::{
-    chip, color_field, focus_ring, heading, primary, rail_item, slider, switch, tab, tile,
+    chip, color_field, focus_ring, heading, hint, primary, rail_item, slider, switch, tab, tile,
 };
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
@@ -755,14 +755,19 @@ impl App {
 
     /// Klavye ile fare yerlerinde durur, ışık birinden ötekine geçer.
     fn shared_page(&mut self, ui: &mut Ui, snapshot: &mut Snapshot, keyboard: usize, mouse: usize) {
-        let time = self.motion.then(preview::animation_time);
+        let time = self
+            .motion
+            .then(|| preview::animation_time(self.desk.tempo));
+        let streamed = Scene::new(snapshot, self.desk).is_some_and(|scene| scene.needs_frames());
         let device = &mut snapshot.devices[keyboard];
         let main = |device: &Device| {
             let state = device.zones.iter().find(|state| state.zone == Zone::Main);
             state.cloned()
         };
         let before = main(device).and_then(|state| state.brightness);
-        controls_panel(ui, |ui| self.controls(ui, device, Zone::Main, time, true));
+        controls_panel(ui, |ui| {
+            self.controls(ui, device, Zone::Main, time, true, streamed)
+        });
 
         // Ayarlar klavyenindir; fare de aynı efekti gösteriyor sayılır.
         let Some(shown) = main(device) else { return };
@@ -942,9 +947,9 @@ impl App {
             .filter(|zone| device.zones.iter().any(|state| state.zone == *zone))
             .or_else(|| device.zones.first().map(|state| state.zone));
         let Some(mut zone) = zone else { return };
-        let time = self.motion.then(preview::animation_time);
+        let time = self.motion.then(|| preview::animation_time(Tempo::Normal));
 
-        controls_panel(ui, |ui| self.controls(ui, device, zone, time, false));
+        controls_panel(ui, |ui| self.controls(ui, device, zone, time, false, false));
 
         let Some(state) = device.zones.iter().find(|state| state.zone == zone) else {
             return;
@@ -1006,6 +1011,7 @@ impl App {
         zone: Zone,
         time: Option<f32>,
         shared: bool,
+        streamed: bool,
     ) {
         let serial = device.serial.clone();
         let Some(state) = device.zones.iter_mut().find(|state| state.zone == zone) else {
@@ -1074,6 +1080,34 @@ impl App {
                 }
             });
             ui.add_space(4.0);
+        }
+        if streamed {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("Hız", "Speed"));
+                for (tempo, label) in [
+                    (Tempo::Slowest, t("Çok yavaş", "Very slow")),
+                    (Tempo::Slow, t("Yavaş", "Slow")),
+                    (Tempo::Normal, t("Normal", "Normal")),
+                    (Tempo::Fast, t("Hızlı", "Fast")),
+                    (Tempo::Fastest, t("Çok hızlı", "Very fast")),
+                ] {
+                    if chip(ui, self.desk.tempo == tempo, label) && self.desk.tempo != tempo {
+                        self.desk.tempo = tempo;
+                        self.queue(Command::SaveDesk(self.desk));
+                    }
+                }
+            });
+            if self.desk.tempo != Tempo::Normal && !self.preferences.background {
+                ui.add_space(4.0);
+                hint(
+                    ui,
+                    t(
+                        "Pencere kapanınca cihazlar kendi hızına döner. Sürmesi için Ayarlar'dan \"Arka planda açık tut\"u aç.",
+                        "When the window closes, the devices return to their own speed. To keep it, turn on \"Keep running in the background\" in Settings.",
+                    ),
+                );
+            }
         }
         if let Some(percent) = &mut state.brightness {
             let changed = ui.horizontal(|ui| brightness_row(ui, percent)).inner;
@@ -1282,7 +1316,7 @@ fn effect_controls(ui: &mut Ui, state: &mut ZoneState) -> bool {
         ui.label(if effect == Effect::Reactive {
             t("Sönme süresi", "Fade time")
         } else {
-            t("Hız", "Speed")
+            t("Parıltı hızı", "Twinkle speed")
         });
         for (speed, label) in speeds(effect) {
             if chip(ui, args.speed == *speed, t(label.0, label.1)) {
@@ -1357,9 +1391,9 @@ fn speeds(effect: Effect) -> &'static [SpeedLabel] {
         (4, ("2 sn", "2 s")),
     ];
     const TWINKLE: [SpeedLabel; 3] = [
-        (1, ("Hızlı", "Fast")),
-        (2, ("Orta", "Medium")),
-        (3, ("Yavaş", "Slow")),
+        (1, ("Hızlı parıltı", "Fast twinkle")),
+        (2, ("Orta parıltı", "Medium twinkle")),
+        (3, ("Yavaş parıltı", "Slow twinkle")),
     ];
     if effect == Effect::Reactive {
         &FADE

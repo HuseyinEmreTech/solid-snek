@@ -11,6 +11,7 @@ use eframe::egui::{
 };
 
 use crate::daemon::{Device, Effect, EffectArgs, Rgb, Zone, ZoneState};
+use crate::desk::Tempo;
 use crate::keys::{KeyColors, Keyboard};
 use crate::theme;
 
@@ -688,8 +689,8 @@ pub enum Kind {
     Other,
 }
 
-pub fn animation_time() -> f32 {
-    crate::desk::clock_now()
+pub fn animation_time(tempo: Tempo) -> f32 {
+    crate::desk::clock_now(tempo)
 }
 
 #[cfg(test)]
