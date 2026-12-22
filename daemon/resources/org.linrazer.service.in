@@ -1,4 +1,4 @@
 [D-BUS Service]
-Name=org.razer
+Name=org.linrazer
 Exec=##PREFIX##/bin/openrazer-daemon
 SystemdService=openrazer-daemon.service
