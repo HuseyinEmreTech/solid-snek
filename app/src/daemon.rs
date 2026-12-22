@@ -493,6 +493,20 @@ pub struct Client {
     bus: &'static str,
 }
 
+/// D-Bus istemcisi gerektirmeyen komutlar; istemci gerekenlerde `None`.
+pub fn run_without_client(command: &Command) -> Option<Result<()>> {
+    match command {
+        Command::SavePreferences(preferences) => Some(crate::tray::apply(preferences)),
+        Command::StartDaemon => Some(start_daemon()),
+        Command::Refresh | Command::RefreshHeadset | Command::RefreshAudio => Some(Ok(())),
+        Command::AudioMute { channel, muted } => Some(crate::audio::set_mute(*channel, *muted)),
+        Command::AudioVolume { channel, percent } => {
+            Some(crate::audio::set_volume(*channel, *percent))
+        }
+        _ => None,
+    }
+}
+
 /// İki servis de aynı nesne yollarını sunar; önce bu çatalınkini, sonra dağıtımınkini seçer.
 fn choose_bus(linrazer: bool, razer: bool, activatable: &[String]) -> Option<&'static str> {
     if linrazer {
@@ -780,8 +794,10 @@ impl Client {
     }
 
     pub fn run(&self, command: &Command) -> Result<()> {
+        if let Some(result) = run_without_client(command) {
+            return result;
+        }
         match command {
-            Command::Refresh => Ok(()),
             Command::Effect {
                 serial,
                 zone,
@@ -833,13 +849,13 @@ impl Client {
             }
             Command::Keys { serial, colors } => self.set_keys(serial, colors),
             Command::SaveDesk(desk) => desk.save(),
-            Command::SavePreferences(preferences) => crate::tray::apply(preferences),
-            Command::RefreshHeadset | Command::RefreshAudio => Ok(()),
-            Command::AudioMute { channel, muted } => crate::audio::set_mute(*channel, *muted),
-            Command::AudioVolume { channel, percent } => {
-                crate::audio::set_volume(*channel, *percent)
-            }
-            Command::StartDaemon => start_daemon(),
+            Command::SavePreferences(_)
+            | Command::Refresh
+            | Command::RefreshHeadset
+            | Command::RefreshAudio
+            | Command::AudioMute { .. }
+            | Command::AudioVolume { .. }
+            | Command::StartDaemon => unreachable!("handled without the client"),
         }
     }
 
@@ -1243,5 +1259,17 @@ mod tests {
             None
         );
         assert_eq!(choose_bus(false, false, &[]), None);
+    }
+
+    #[test]
+    fn refreshes_work_without_a_client() {
+        for command in [
+            Command::Refresh,
+            Command::RefreshHeadset,
+            Command::RefreshAudio,
+        ] {
+            assert!(matches!(run_without_client(&command), Some(Ok(()))));
+        }
+        assert!(run_without_client(&Command::SyncEffects(false)).is_none());
     }
 }

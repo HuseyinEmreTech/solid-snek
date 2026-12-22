@@ -8,7 +8,7 @@
 
 ![Yan yana duran klavye ve farenin üzerinden geçen tek bir gökkuşağı dalgası](app/assets/screenshots/desk-wave.png)
 
-> **Erken sürüm.** BlackWidow V4, Cobra Pro ve Nari Essential ile, GNOME kullanan Fedora'da denendi. Henüz hazır paketi yok, kaynak koddan kurulur.
+> **Erken sürüm.** BlackWidow V4, Cobra Pro, Nari Essential ve Seiren V3 Mini ile, GNOME kullanan Fedora'da denendi. Henüz hazır paketi yok, kaynak koddan kurulur.
 
 ## Neler yapar?
 
@@ -19,6 +19,7 @@
 - **Fare ve klavye ayarları.** DPI kademeleri, tepki hızı, uyku süresi, düşük pil uyarısı ve oyun modu.
 - **Tepside pil.** Her cihazın kendi simgesi ve yüzdesi vardır. Hangilerinin görüneceğini sen seçersin.
 - **Nari kulaklıklar.** Pil durumu, mikrofon ve ses ayarı, USB alıcısıyla eşleştirme.
+- **Seiren mikrofonlar.** USB mikrofon için sessiz ve düzey ayarı.
 - **Tuş değiştirme ve makro.** Şimdilik komut satırından: `solid-snek remap --help`.
 - **On bir dil.** Türkçe, İngilizce, Çince, Hintçe, İspanyolca, Arapça, Fransızca, Bengalce, Portekizce, Rusça ve Endonezce. Çevirilerin hepsini ana dili olan biri henüz denetlemedi, düzeltmeler memnuniyetle alınır.
 
@@ -77,7 +78,7 @@ GNOME'da tepsi simgesi için AppIndicator eklentisi gerekir. Ayarlar sayfası ku
 
 ## Cihazlar
 
-Işık, DPI ve pil OpenRazer sürücüsüyle çalışır. Sürücü [çok sayıda Razer cihazını](OPENRAZER.md#device-support) tanır, ama bu uygulamayla yalnızca yukarıdaki üç cihaz denendi. Cihazlar arasında akan ışık için, ışıkları tek tek yönetilebilen bir klavye ve fare gerekir.
+Işık, DPI ve pil OpenRazer sürücüsüyle çalışır. Sürücü [çok sayıda Razer cihazını](OPENRAZER.md#device-support) tanır, ama bu uygulamayla yalnızca yukarıdaki dört cihaz denendi. Cihazlar arasında akan ışık için, ışıkları tek tek yönetilebilen bir klavye ve fare gerekir.
 
 ## Ne kadar kaynak kullanır?
 

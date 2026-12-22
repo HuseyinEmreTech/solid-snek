@@ -8,7 +8,7 @@
 
 ![The keyboard and mouse side by side, with one rainbow wave running across both](app/assets/screenshots/desk-wave.png)
 
-> **Early version.** It is tested on a BlackWidow V4, a Cobra Pro and a Nari Essential, on Fedora with GNOME. There are no packages yet, so you build it from source.
+> **Early version.** It is tested on a BlackWidow V4, a Cobra Pro, a Nari Essential and a Seiren V3 Mini, on Fedora with GNOME. There are no packages yet, so you build it from source.
 
 ## What it does
 
@@ -19,6 +19,7 @@
 - **Mouse and keyboard settings.** DPI stages, polling rate, sleep time, low battery warning and game mode.
 - **Battery in the tray.** Each device has its own icon and percentage. You choose which ones it shows.
 - **Nari headsets.** Battery level, microphone and volume, and pairing with the USB receiver.
+- **Seiren microphones.** Mute and level for the USB microphone.
 - **Key remapping and macros.** From the command line for now: `solid-snek remap --help`.
 - **Eleven languages.** English, Chinese, Hindi, Spanish, Arabic, French, Bengali, Portuguese, Russian, Indonesian and Turkish. Native speakers have not reviewed all of them yet, so corrections are welcome.
 
@@ -77,7 +78,7 @@ On GNOME, the tray icon needs the AppIndicator extension. The Settings page offe
 
 ## Devices
 
-Lights, DPI and battery work through the OpenRazer driver, which knows [a long list of Razer devices](OPENRAZER.md#device-support). Only the three devices named above have been tried with this app. Light that flows between devices needs a keyboard and a mouse with individually addressable lights.
+Lights, DPI and battery work through the OpenRazer driver, which knows [a long list of Razer devices](OPENRAZER.md#device-support). Only the four devices named above have been tried with this app. Light that flows between devices needs a keyboard and a mouse with individually addressable lights.
 
 ## How much it uses
 

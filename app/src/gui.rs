@@ -14,10 +14,10 @@ use eframe::egui::{
     self, Frame, Id, Margin, Panel, Rect, RichText, ScrollArea, Sense, Slider, Ui, vec2,
 };
 
-use crate::audio::{self, Channel, Control, HeadsetAudio};
+use crate::audio::{self, Audio, Channel, Control, HeadsetAudio, Microphone};
 use crate::daemon::{
     Battery, Client, Command, DaemonMissing, Device, Effect, EffectArgs, Rgb, Settings, Snapshot,
-    Zone, ZoneState,
+    Zone, ZoneState, run_without_client,
 };
 use crate::desk::{self, Desk, Item, Scene, Show, Tempo, effect_command};
 use crate::driver::{self, DriverState, GroupState, RepairOutcome, Setup};
@@ -64,8 +64,8 @@ struct Update {
     setup: Option<Setup>,
     /// Alıcı takılıysa kulaklık; okunamadıysa bilinmeyen durum.
     headset: Option<Headset>,
-    /// Ses aygıtı okunamadıysa ya da yoksa `None`.
-    audio: Option<HeadsetAudio>,
+    /// Ses aygıtları okunamadıysa ya da yoksa boş.
+    audio: Audio,
     host: Host,
     /// Bu güncellemeden önce çalıştırılan komutların sayısı ve varsa ilk hata.
     commands: usize,
@@ -160,7 +160,7 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
             headset_read = Some(Instant::now());
             read_headset = false;
         }
-        let audio = headset.as_ref().and_then(|_| audio::read().ok().flatten());
+        let audio = audio::read().unwrap_or_default();
         let update = Update {
             state,
             setup,
@@ -191,12 +191,12 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
             if matches!(command, Command::RefreshHeadset) {
                 read_headset = true;
             }
-            let result = match (&client, &command) {
-                (_, Command::SavePreferences(preferences)) => tray::apply(preferences),
-                (_, Command::StartDaemon) => crate::daemon::start_daemon(),
-                (_, Command::Refresh) => Ok(()),
-                (Ok(client), _) => client.run(&command),
-                (Err(error), _) => Err(anyhow!("{error:#}")),
+            let result = match run_without_client(&command) {
+                Some(result) => result,
+                None => match &client {
+                    Ok(client) => client.run(&command),
+                    Err(error) => Err(anyhow!("{error:#}")),
+                },
             }
             .map_err(|error| format!("{error:#}"));
             if let Err(message) = result {
@@ -228,6 +228,7 @@ enum JoinState {
 enum Page {
     Device,
     Headset,
+    Microphone,
     Settings,
 }
 
@@ -299,7 +300,8 @@ struct App {
     setup: Option<Setup>,
     headset: Option<Headset>,
     audio: Option<HeadsetAudio>,
-    /// Kulaklık sayfası açıkken ses aygıtının son okunduğu an.
+    microphone: Option<Microphone>,
+    /// Kulaklık ya da mikrofon sayfası açıkken ses aygıtının son okunduğu an.
     audio_check: Instant,
     host: Host,
     /// Yanıtı beklenen komut sayısı. Beklerken gelen eski durum ekrandakini ezmez.
@@ -354,6 +356,7 @@ impl App {
             setup: None,
             headset: None,
             audio: None,
+            microphone: None,
             audio_check: Instant::now(),
             host: Host::Present,
             waiting: 0,
@@ -407,8 +410,15 @@ impl App {
             let busy = self.waiting > 0
                 || !self.pending.is_empty()
                 || ctx.input(|input| input.pointer.any_down());
-            if !busy || update.audio.is_none() {
-                self.audio = update.audio;
+            let audio = update.audio;
+            if !busy || audio.headset.is_none() {
+                self.audio = audio.headset;
+            }
+            if !busy || audio.microphone.is_none() {
+                self.microphone = audio.microphone;
+            }
+            if self.page == Page::Microphone && self.microphone.is_none() {
+                self.page = Page::Device;
             }
             let Some(state) = update.state else {
                 continue;
@@ -554,6 +564,11 @@ impl eframe::App for App {
                     .frame(Frame::new().fill(theme::GROUND))
                     .show(ui, |ui| self.headset_page(ui));
             }
+            Page::Microphone => {
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(theme::GROUND))
+                    .show(ui, |ui| self.microphone_page(ui));
+            }
             Page::Device => {
                 egui::CentralPanel::default()
                     .frame(Frame::new().fill(theme::GROUND))
@@ -668,6 +683,16 @@ impl App {
             && rail_item(ui, self.page == Page::Headset, &title, &hint).clicked()
         {
             self.page = Page::Headset;
+            self.audio_check = Instant::now();
+        }
+        if let Some((title, hint)) = self.microphone.as_ref().map(|microphone| {
+            (
+                short_name(&microphone.name).to_owned(),
+                microphone_hint(microphone),
+            )
+        }) && rail_item(ui, self.page == Page::Microphone, &title, hint).clicked()
+        {
+            self.page = Page::Microphone;
             self.audio_check = Instant::now();
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -2066,6 +2091,37 @@ impl App {
         if open_settings {
             self.page = Page::Settings;
         }
+        self.refresh_audio(ui);
+    }
+
+    fn microphone_page(&mut self, ui: &mut Ui) {
+        let Some(microphone) = self.microphone.as_mut() else {
+            return;
+        };
+        let title = short_name(&microphone.name).to_owned();
+        let mut commands = Vec::new();
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            Frame::new()
+                .inner_margin(Margin::symmetric(MARGIN, 20))
+                .show(ui, |ui| {
+                    ui.set_max_width(720.0);
+                    ui.label(RichText::new(title).font(theme::display(30.0)));
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(t("USB mikrofon", "USB microphone")).color(theme::MUTED),
+                    );
+                    ui.add_space(22.0);
+                    audio_section(ui, Channel::Seiren, &mut microphone.control, &mut commands);
+                });
+        });
+        for command in commands {
+            self.queue(command);
+        }
+        self.refresh_audio(ui);
+    }
+
+    /// Açık ses sayfası aygıt durumunu sık sık yoklar; sayfa kapanınca bu durur.
+    fn refresh_audio(&mut self, ui: &Ui) {
         if self.audio_check.elapsed() >= AUDIO_REFRESH {
             self.audio_check = Instant::now();
             self.queue(Command::RefreshAudio);
@@ -2082,7 +2138,7 @@ fn audio_section(
     commands: &mut Vec<Command>,
 ) {
     let (title, switch_label, switch_hint, slider_name) = match channel {
-        Channel::Microphone => (
+        Channel::Microphone | Channel::Seiren => (
             t("Mikrofon", "Microphone"),
             t("Mikrofon açık", "Microphone on"),
             t(
@@ -2132,6 +2188,14 @@ fn switch_row(ui: &mut Ui, on: &mut bool, label: &str, hint: &str) -> egui::Resp
 
 fn short_name(name: &str) -> &str {
     name.strip_prefix("Razer ").unwrap_or(name)
+}
+
+fn microphone_hint(microphone: &Microphone) -> &'static str {
+    if microphone.control.muted {
+        t("Sessizde", "Muted")
+    } else {
+        t("Açık", "On")
+    }
 }
 
 fn headset_hint(headset: &Headset) -> String {

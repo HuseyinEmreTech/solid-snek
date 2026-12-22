@@ -175,6 +175,23 @@ impl Bench {
             .unwrap_or_default();
         self.click(&label);
     }
+
+    fn click_microphone(&mut self) {
+        let label = self
+            .harness
+            .state()
+            .microphone
+            .as_ref()
+            .map(|microphone| {
+                format!(
+                    "{}, {}",
+                    short_name(&microphone.name),
+                    microphone_hint(microphone)
+                )
+            })
+            .unwrap_or_default();
+        self.click(&label);
+    }
 }
 
 fn headset_audio() -> Option<HeadsetAudio> {
@@ -188,6 +205,23 @@ fn headset_audio() -> Option<HeadsetAudio> {
             volume: 52,
         },
     })
+}
+
+fn microphone() -> Microphone {
+    Microphone {
+        name: "Razer Seiren V3 Mini".into(),
+        control: Control {
+            muted: false,
+            volume: 100,
+        },
+    }
+}
+
+fn all_audio() -> Audio {
+    Audio {
+        headset: headset_audio(),
+        microphone: Some(microphone()),
+    }
 }
 
 fn fine_setup() -> Setup {
@@ -220,7 +254,7 @@ fn update(state: Result<Snapshot, Trouble>, commands: usize) -> Update {
                 charging: false,
             }),
         }),
-        audio: headset_audio(),
+        audio: all_audio(),
         host: Host::Present,
         commands,
         error: None,
@@ -977,10 +1011,98 @@ fn headset_sliders_send_volume_commands_and_change_at_once() {
 }
 
 #[test]
+fn microphone_rail_mutes_and_changes_the_level() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click_microphone();
+    bench
+        .harness
+        .get_by_label(t("USB mikrofon", "USB microphone"));
+    bench.click(t("Mikrofon açık", "Microphone on"));
+    assert_eq!(
+        bench.sent(),
+        [Command::AudioMute {
+            channel: Channel::Seiren,
+            muted: true,
+        }]
+    );
+    assert!(
+        bench
+            .harness
+            .state()
+            .microphone
+            .as_ref()
+            .unwrap()
+            .control
+            .muted
+    );
+    bench
+        .harness
+        .get_by_label(&format!("Seiren V3 Mini, {}", t("Sessizde", "Muted")));
+    bench
+        .harness
+        .get_by_label(t("Mikrofon düzeyi", "Microphone level"))
+        .set_value_accesskit(70.0);
+    bench.harness.run();
+    assert_eq!(
+        bench.sent(),
+        [Command::AudioVolume {
+            channel: Channel::Seiren,
+            percent: 70,
+        }]
+    );
+    assert_eq!(
+        bench
+            .harness
+            .state()
+            .microphone
+            .as_ref()
+            .unwrap()
+            .control
+            .volume,
+        70
+    );
+}
+
+#[test]
+fn microphone_page_closes_when_the_microphone_is_gone() {
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click_microphone();
+    assert!(matches!(bench.harness.state().page, Page::Microphone));
+    let mut gone = update(with(vec![cobra()]), 0);
+    gone.audio.microphone = None;
+    bench.updates.send(gone).unwrap();
+    bench.harness.run();
+    assert!(matches!(bench.harness.state().page, Page::Device));
+    assert!(
+        bench
+            .harness
+            .query_by_label(t("USB mikrofon", "USB microphone"))
+            .is_none()
+    );
+}
+
+#[test]
+fn microphone_page_works_without_a_daemon() {
+    let mut bench = Bench::new(Err(Trouble::NoDaemon));
+    bench.click_microphone();
+    bench
+        .harness
+        .get_by_label(t("USB mikrofon", "USB microphone"));
+    bench.click(t("Mikrofon açık", "Microphone on"));
+    assert_eq!(
+        bench.sent(),
+        [Command::AudioMute {
+            channel: Channel::Seiren,
+            muted: true,
+        }]
+    );
+}
+
+#[test]
 fn headset_page_explains_when_the_sound_device_is_missing() {
     let mut bench = Bench::new(with(vec![cobra()]));
     let mut missing = update(with(vec![cobra()]), 0);
-    missing.audio = None;
+    missing.audio.headset = None;
     bench.updates.send(missing).unwrap();
     bench.harness.run();
     bench.click_headset();
@@ -1314,10 +1436,13 @@ fn screenshots() {
     bench.click(t("Mikrofon açık", "Microphone on"));
     shot(&mut bench, "headset-muted-microphone");
     let mut no_audio = update(with(vec![cobra()]), 0);
-    no_audio.audio = None;
+    no_audio.audio.headset = None;
     bench.updates.send(no_audio).unwrap();
     bench.harness.run();
     shot(&mut bench, "headset-no-sound-device");
+    let mut bench = Bench::new(with(vec![cobra()]));
+    bench.click_microphone();
+    shot(&mut bench, "microphone");
     bench.click_settings();
     shot(&mut bench, "settings");
 
@@ -1330,6 +1455,8 @@ fn screenshots() {
     shot(&mut bench, "desk-small-window");
     bench.click_headset();
     shot(&mut bench, "headset-small-window");
+    bench.click_microphone();
+    shot(&mut bench, "microphone-small-window");
     bench.click_settings();
     shot(&mut bench, "settings-small-window");
     let mut bench = Bench::sized(with(vec![wave(), cobra()]), [1720.0, 1000.0]);
