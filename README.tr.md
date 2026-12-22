@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.md">English</a> · <b>Türkçe</b></p>
 
-![Yan yana duran klavye ve farenin üzerinden geçen tek bir gökkuşağı dalgası](app/assets/screenshots/desk-wave.png)
+![Yan yana duran klavye ve farenin üzerinden geçen tek bir gökkuşağı dalgası](app/assets/screenshots/tr/desk-wave.png)
 
 > **Erken sürüm.** BlackWidow V4, Cobra Pro, Nari Essential ve Seiren V3 Mini ile, GNOME kullanan Fedora'da denendi. Henüz hazır paketi yok, kaynak koddan kurulur.
 
@@ -29,7 +29,9 @@
 
 | Tuş tuş renk | Fare ayarları |
 |---|---|
-| ![Tek tek tuşları boyama](app/assets/screenshots/keyboard-per-key.png) | ![DPI kademeleri, tepki hızı ve uyku süresi](app/assets/screenshots/mouse-performance.png) |
+| ![Tek tek tuşları boyama](app/assets/screenshots/tr/keyboard-per-key.png) | ![DPI kademeleri, tepki hızı ve uyku süresi](app/assets/screenshots/tr/mouse-performance.png) |
+| **Kulaklık** | **Ayarlar** |
+| ![Mikrofon ve ses ayarlarıyla kulaklık sayfası](app/assets/screenshots/tr/headset.png) | ![Dil, arka plan, cihaz resmi ve servis ayarları](app/assets/screenshots/tr/settings.png) |
 
 ## Kurulum
 

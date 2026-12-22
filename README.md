@@ -30,6 +30,8 @@
 | Per-key colors | Mouse settings |
 |---|---|
 | ![Painting single keys](app/assets/screenshots/keyboard-per-key.png) | ![DPI stages, polling rate and sleep time](app/assets/screenshots/mouse-performance.png) |
+| **Headset** | **Settings** |
+| ![Headset page with microphone and sound controls](app/assets/screenshots/headset.png) | ![Language, background, device picture and service settings](app/assets/screenshots/settings.png) |
 
 ## Install
 
