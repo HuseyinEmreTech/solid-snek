@@ -28,7 +28,23 @@
 
 ## Kurulum
 
-Solid Snek, **bu** depodaki sürücü ve servisle çalışır. Dağıtımının OpenRazer paketleri başka bir servis adı kullanır ve uygulamayla çalışmaz, önce onları kaldır.
+### Kolay yol: Dağıtımının OpenRazer paketleri
+
+OpenRazer'i dağıtımının paketlerinden [openrazer.github.io](https://openrazer.github.io) sayfasındaki adımlarla kur. Kullanıcını `plugdev` grubuna ekle (`sudo gpasswd -a "$USER" plugdev`), bilgisayarı yeniden başlat ve uygulamayı kur. Güncel kararlı [Rust](https://rustup.rs) gerekir.
+
+```sh
+git clone https://github.com/HuseyinEmreTech/solid-snek
+cd solid-snek
+./app/install.sh
+```
+
+Bilgisayarı yeniden başlat ve uygulama menüsünden **Solid Snek**'i aç.
+
+GNOME'da tepsi simgesi için AppIndicator eklentisi gerekir. Ayarlar sayfası kurmayı önerir.
+
+### Bu depodaki sürücü ve servis
+
+Bu ikinci yol, bu çatalın sürücüsünü ve servisini kurar. Çatalın düzeltmelerini ekler; örneğin kablosuz alıcı takılıyken kabloyla şarj olan fare, yüzde olarak eşitlenen parlaklık ve Cobra Pro için tuş tuş kareler.
 
 DKMS, çekirdeğinin başlık dosyaları, güncel kararlı [Rust](https://rustup.rs) ve şu Python 3 paketleri gerekir: setuptools, dbus, gobject, pyudev, daemonize, setproctitle, numpy. Fedora'da:
 

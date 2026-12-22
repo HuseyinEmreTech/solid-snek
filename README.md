@@ -28,7 +28,23 @@
 
 ## Install
 
-Solid Snek needs the driver and the service from **this** repository. The OpenRazer packages of your distribution use another service name and will not work with it, so remove them first.
+### Easy way: OpenRazer from your distribution
+
+Install OpenRazer from your distribution's packages by following the steps on [openrazer.github.io](https://openrazer.github.io). Add your user to the `plugdev` group (`sudo gpasswd -a "$USER" plugdev`), restart the computer, then build the app. You need a current stable [Rust](https://rustup.rs).
+
+```sh
+git clone https://github.com/HuseyinEmreTech/solid-snek
+cd solid-snek
+./app/install.sh
+```
+
+Restart the computer, then open **Solid Snek** from the app menu.
+
+On GNOME, the tray icon needs the AppIndicator extension. The Settings page offers to install it.
+
+### This repository's driver and service
+
+This second way installs the driver and service of this fork. It adds the fixes of this fork, for example a mouse charging on its cable while the wireless receiver is plugged in, brightness synced as a percentage, and per-key frames for the Cobra Pro.
 
 You need DKMS, the headers of your kernel, a current stable [Rust](https://rustup.rs), and Python 3 with setuptools, dbus, gobject, pyudev, daemonize, setproctitle and numpy. On Fedora:
 
