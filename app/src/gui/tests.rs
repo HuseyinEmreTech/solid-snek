@@ -84,6 +84,9 @@ fn blackwidow() -> Device {
     }
 }
 
+/// Arka plandaki iş bundan önce bitmez; yavaş bir makinede dönen simgenin görünmesini taklit eder.
+const SLOW: Duration = Duration::from_millis(50);
+
 struct Bench {
     harness: Harness<'static, App>,
     commands: Receiver<Command>,
@@ -139,26 +142,19 @@ impl Bench {
         self.commands.try_iter().collect()
     }
 
-    fn wait_repair(&mut self) {
-        for _ in 0..200 {
-            self.harness.run();
-            if !matches!(self.harness.state().repair, RepairState::Running(_)) {
+    /// Dönen simge sürekli yeniden çizdirir; iş bitene kadar `run` yerine adım adım ilerlenir.
+    fn click_and_wait(&mut self, label: &str, running: fn(&App) -> bool) {
+        self.harness.get_by_label(label).click();
+        self.harness.run_steps(4);
+        for _ in 0..1000 {
+            if !running(self.harness.state()) {
+                self.harness.run();
                 return;
             }
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(Duration::from_millis(5));
+            self.harness.step();
         }
-        panic!("repair did not finish");
-    }
-
-    fn wait_join(&mut self) {
-        for _ in 0..200 {
-            self.harness.run();
-            if !matches!(self.harness.state().join, JoinState::Running(_)) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        panic!("join did not finish");
+        panic!("{label} did not finish");
     }
 
     fn click_settings(&mut self) {
@@ -765,9 +761,13 @@ fn not_built_page_runs_repair_and_shows_its_outcome() {
         "The driver must be rebuilt for the new kernel",
     ));
     bench.harness.get_by_label(t("Onar", "Repair"));
-    bench.harness.state_mut().run_repair = || RepairOutcome::NotAuthorised;
-    bench.click(t("Onar", "Repair"));
-    bench.wait_repair();
+    bench.harness.state_mut().run_repair = || {
+        std::thread::sleep(SLOW);
+        RepairOutcome::NotAuthorised
+    };
+    bench.click_and_wait(t("Onar", "Repair"), |app| {
+        matches!(app.repair, RepairState::Running(_))
+    });
     bench.harness.get_by_label(t(
         "Onarılmadı: parola verilmedi.",
         "Not repaired: the password was not given.",
@@ -858,9 +858,13 @@ fn not_in_group_page_adds_the_user_and_asks_for_a_new_login() {
         "Kullanıcın Razer cihazlarını henüz kullanamaz",
         "Your user may not use Razer devices yet",
     ));
-    bench.harness.state_mut().run_join = || Ok(());
-    bench.click(t("Gruba ekle", "Add to group"));
-    bench.wait_join();
+    bench.harness.state_mut().run_join = || {
+        std::thread::sleep(SLOW);
+        Ok(())
+    };
+    bench.click_and_wait(t("Gruba ekle", "Add to group"), |app| {
+        matches!(app.join, JoinState::Running(_))
+    });
     bench.harness.get_by_label(t(
         "Bilgisayarı bir kez yeniden başlat (ya da oturumu kapatıp yeniden aç).",
         "Restart the computer (or log out and in) once.",
