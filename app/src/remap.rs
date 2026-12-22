@@ -16,7 +16,8 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use evdev::uinput::VirtualDevice;
 use evdev::{
-    AttributeSet, BusType, Device, EventType, InputEvent, KeyCode, RelativeAxisCode, UinputAbsSetup,
+    AttributeSet, BusType, Device, EventType, InputEvent, InputId, KeyCode, RelativeAxisCode,
+    UinputAbsSetup,
 };
 use serde::Deserialize;
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -668,6 +669,8 @@ fn build_virtual_device(opened: &[(Device, usize)], engine: &Engine) -> Result<V
     let mut builder = VirtualDevice::builder().map_err(uinput_error)?;
     builder = builder
         .name(VIRTUAL_NAME)
+        // Kütüphanenin varsayılanı USB'dir; open_devices kendi cihazımızı bu etiketten tanır.
+        .input_id(InputId::new(BusType::BUS_VIRTUAL, 0, 0, 0))
         .with_keys(&keys)
         .map_err(uinput_error)?;
     if rel.iter().next().is_some() {
