@@ -2,6 +2,7 @@
 
 mod daemon;
 mod gui;
+mod pairing;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -18,6 +19,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    #[command(flatten)]
+    Daemon(DaemonAction),
+    /// Nari kulaklığı USB alıcısıyla eşleştirir (kulaklık kabloyla bağlı ve açık olmalı)
+    PairNari,
+}
+
+#[derive(Subcommand)]
+enum DaemonAction {
     /// Cihazları, pil durumunu, DPI'ı ve ışık bölgelerini listeler
     List,
     /// Işık efekti ayarlar
@@ -64,23 +73,29 @@ enum Switch {
 
 fn main() -> Result<()> {
     match Cli::parse().action {
-        Some(action) => run(action),
+        Some(Action::PairNari) => {
+            println!("Eşleştiriliyor, 6 saniye bekle...");
+            pairing::pair_nari()?;
+            println!("{}", gui::PAIR_SENT);
+            Ok(())
+        }
+        Some(Action::Daemon(action)) => run(action),
         None => gui::run(),
     }
 }
 
-fn run(action: Action) -> Result<()> {
+fn run(action: DaemonAction) -> Result<()> {
     let client = Client::connect()?;
     let devices = client.snapshot()?.devices;
     let command = match action {
-        Action::List => {
+        DaemonAction::List => {
             if devices.is_empty() {
                 println!("Cihaz bulunamadı.");
             }
             devices.iter().for_each(print_device);
             return Ok(());
         }
-        Action::Effect {
+        DaemonAction::Effect {
             device,
             effect,
             zone,
@@ -102,7 +117,7 @@ fn run(action: Action) -> Result<()> {
                 },
             }
         }
-        Action::Brightness {
+        DaemonAction::Brightness {
             device,
             percent,
             zone,
@@ -111,7 +126,7 @@ fn run(action: Action) -> Result<()> {
             zone,
             percent,
         },
-        Action::Dpi { device, x, y } => {
+        DaemonAction::Dpi { device, x, y } => {
             let device = find_device(&devices, &device)?;
             let dpi = device.dpi.with_context(|| {
                 format!("{} DPI desteklemiyor ya da şu an okunamıyor", device.name)
@@ -123,7 +138,7 @@ fn run(action: Action) -> Result<()> {
                 y,
             }
         }
-        Action::Sync { state } => Command::SyncEffects(matches!(state, Switch::On)),
+        DaemonAction::Sync { state } => Command::SyncEffects(matches!(state, Switch::On)),
     };
     client.run(&command)
 }

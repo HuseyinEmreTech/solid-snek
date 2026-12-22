@@ -1,0 +1,210 @@
+//! Razer Nari kulaklıklarını USB alıcısıyla eşleştirir.
+//!
+//! Eşleştirme komutu razer-nari-pairing projesinden alındı (MIT, juanjodarko).
+//! O araç HID arayüz numarasını sabit tutar; Nari Essential alıcısında numara farklı
+//! olduğu için burada doğru arayüz rapor tanımından bulunur.
+
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+
+const RAZER_VENDOR: u32 = 0x1532;
+const DONGLES: [u32; 3] = [0x051A, 0x051C, 0x051E];
+const HEADSETS: [u32; 3] = [0x051B, 0x051D, 0x051F];
+const REPORT_ID: u8 = 0xFF;
+const PAIR_COMMAND: [u8; 4] = [REPORT_ID, 0x19, 0x00, 0x40];
+
+struct HidNode {
+    path: PathBuf,
+    /// Rapor numarası dahil bayt sayısı.
+    report_len: usize,
+}
+
+/// Alıcı takılı, kulaklık da USB kablosuyla bağlı ve açık olmalı. Yaklaşık 6 saniye sürer.
+pub fn pair_nari() -> Result<()> {
+    let sysfs = Path::new("/sys/class/hidraw");
+    let dongle = find_node(sysfs, &DONGLES)?.context("Nari USB alıcısı bulunamadı")?;
+    let headset = find_node(sysfs, &HEADSETS)?.context(
+        "Nari kulaklık USB'de görünmüyor: kulaklığı şarj kablosuyla bilgisayara bağla ve aç",
+    )?;
+    // İkisi de açılabilmeden komut gönderilmez; yoksa yalnızca biri eşleştirme moduna girer.
+    let dongle_file = open(&dongle)?;
+    let headset_file = open(&headset)?;
+
+    send_pair_command(&dongle_file, dongle.report_len).context("alıcı komutu kabul etmedi")?;
+    sleep(Duration::from_secs(1));
+    send_pair_command(&headset_file, headset.report_len).context("kulaklık komutu kabul etmedi")?;
+    sleep(Duration::from_secs(5));
+    Ok(())
+}
+
+fn find_node(sysfs: &Path, products: &[u32]) -> Result<Option<HidNode>> {
+    let entries = fs::read_dir(sysfs).with_context(|| format!("{} okunamadı", sysfs.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        let device = entry.path().join("device");
+        // Tarama sırasında çıkarılan cihaz diğerlerini aramayı durdurmasın.
+        let (Ok(uevent), Ok(descriptor)) = (
+            fs::read_to_string(device.join("uevent")),
+            fs::read(device.join("report_descriptor")),
+        ) else {
+            continue;
+        };
+        let matches = parse_hid_id(&uevent)
+            .is_some_and(|(vendor, product)| vendor == RAZER_VENDOR && products.contains(&product));
+        if !matches {
+            continue;
+        }
+        if let Some(report_len) = feature_report_len(&descriptor, REPORT_ID) {
+            return Ok(Some(HidNode {
+                path: Path::new("/dev").join(entry.file_name()),
+                report_len,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// `HID_ID=0003:00001532:0000051E` satırından üretici ve ürün numarasını okur.
+fn parse_hid_id(uevent: &str) -> Option<(u32, u32)> {
+    let id = uevent
+        .lines()
+        .find_map(|line| line.strip_prefix("HID_ID="))?;
+    let mut parts = id.split(':').skip(1);
+    let vendor = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let product = u32::from_str_radix(parts.next()?, 16).ok()?;
+    Some((vendor, product))
+}
+
+/// Verilen numaralı özellik raporunun boyunu bulur; rapor yoksa `None`.
+fn feature_report_len(descriptor: &[u8], wanted_id: u8) -> Option<usize> {
+    const REPORT_SIZE: u8 = 0x74;
+    const REPORT_ID_TAG: u8 = 0x84;
+    const REPORT_COUNT: u8 = 0x94;
+    const FEATURE: u8 = 0xB0;
+
+    let (mut id, mut size, mut count, mut bits) = (0, 0, 0, 0_usize);
+    let mut rest = descriptor;
+    while let Some((&prefix, tail)) = rest.split_first() {
+        let len = match prefix & 0b11 {
+            3 => 4,
+            other => usize::from(other),
+        };
+        let (data, next) = tail.split_at_checked(len)?;
+        let value = data
+            .iter()
+            .rev()
+            .fold(0_usize, |value, byte| (value << 8) | usize::from(*byte));
+        match prefix & 0b1111_1100 {
+            REPORT_SIZE => size = value,
+            REPORT_ID_TAG => id = value,
+            REPORT_COUNT => count = value,
+            FEATURE if id == usize::from(wanted_id) => {
+                bits = bits.checked_add(size.checked_mul(count)?)?;
+            }
+            _ => {}
+        }
+        rest = next;
+    }
+    (bits > 0).then(|| bits.div_ceil(8) + 1)
+}
+
+fn open(node: &HidNode) -> Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&node.path)
+        .map_err(|error| {
+            let denied = error.kind() == io::ErrorKind::PermissionDenied;
+            let error = anyhow::Error::new(error);
+            if denied {
+                error.context(format!(
+                    "{} için izin yok: install_files/udev/71-rustyrazer.rules kurulmalı",
+                    node.path.display()
+                ))
+            } else {
+                error.context(format!("{} açılamadı", node.path.display()))
+            }
+        })
+}
+
+fn pair_report(report_len: usize) -> Result<Vec<u8>> {
+    // Çekirdek özellik raporlarını 16 KiB ile sınırlar.
+    ensure!(
+        (PAIR_COMMAND.len()..=16 * 1024).contains(&report_len),
+        "beklenmeyen rapor boyu: {report_len}"
+    );
+    let mut report = vec![0; report_len];
+    report[..PAIR_COMMAND.len()].copy_from_slice(&PAIR_COMMAND);
+    Ok(report)
+}
+
+fn send_pair_command(file: &File, report_len: usize) -> Result<()> {
+    let mut report = pair_report(report_len)?;
+    let request = set_feature_request(report.len());
+    // SAFETY: `report` çağrı boyunca yaşar ve `request` içindeki boy onun gerçek boyudur;
+    // HIDIOCSFEATURE yalnızca bu kadar bayt okur ya da yazar.
+    let written = unsafe { libc::ioctl(file.as_raw_fd(), request, report.as_mut_ptr()) };
+    if written < 0 {
+        bail!(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `linux/hidraw.h` içindeki `HIDIOCSFEATURE(len)`.
+fn set_feature_request(len: usize) -> libc::Ioctl {
+    libc::_IOWR::<[u8; 0]>(u32::from(b'H'), 0x06) | ((len as libc::Ioctl) << 16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nari Essential alıcısının (1532:051E) gerçek tanımından son iki koleksiyon.
+    const ESSENTIAL_TAIL: &str = "0600ff090ca10275089501850285ff0501093b9501b102093aa102050a1901293e953eb102c0c0\
+         0600ff090ca10285e20501093b95018102093aa102050a1901293e953e8102c0c0";
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        let digits: String = hex.split_whitespace().collect();
+        (0..digits.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&digits[index..index + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn feature_report_len_sums_all_fields_and_the_report_id() {
+        assert_eq!(feature_report_len(&bytes(ESSENTIAL_TAIL), 0xFF), Some(64));
+    }
+
+    #[test]
+    fn feature_report_len_ignores_input_only_reports_and_truncated_data() {
+        assert_eq!(feature_report_len(&bytes(ESSENTIAL_TAIL), 0xE2), None);
+        assert_eq!(feature_report_len(&[0x85], 0xFF), None);
+    }
+
+    #[test]
+    fn hid_id_is_read_from_uevent() {
+        let uevent = "DRIVER=hid-generic\nHID_ID=0003:00001532:0000051E\nHID_NAME=Razer\n";
+        assert_eq!(parse_hid_id(uevent), Some((0x1532, 0x051E)));
+        assert_eq!(parse_hid_id("HID_NAME=Razer\n"), None);
+    }
+
+    #[test]
+    fn pair_report_is_padded_to_the_full_report_length() {
+        let report = pair_report(64).unwrap();
+        assert_eq!(report.len(), 64);
+        assert_eq!(report[..5], [0xFF, 0x19, 0x00, 0x40, 0x00]);
+        assert!(pair_report(2).is_err());
+    }
+
+    #[test]
+    fn set_feature_request_matches_the_kernel_macro() {
+        assert_eq!(set_feature_request(64), 0xC040_4806);
+    }
+}

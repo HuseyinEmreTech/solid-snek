@@ -1,0 +1,3 @@
+# Oturumdaki kullanıcı Razer Nari alıcısına ve kulaklığına eşleştirme komutu gönderebilsin.
+# uaccess'in çalışması için dosya numarası 73'ten küçük olmalı.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="051a|051b|051c|051d|051e|051f", TAG+="uaccess"

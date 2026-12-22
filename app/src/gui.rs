@@ -1,7 +1,7 @@
 //! egui penceresi. D-Bus çağrıları ayrı iş parçacığında yapılır ki pencere donmasın.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -10,9 +10,13 @@ use eframe::egui::{self, Color32, RichText, Slider};
 use crate::daemon::{
     Battery, Client, Command, Device, Effect, EffectArgs, Snapshot, Zone, ZoneState,
 };
+use crate::pairing;
 
 const GREEN: Color32 = Color32::from_rgb(0x44, 0xD6, 0x2C);
 const WARNING: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x5C);
+/// Cihazlar eşleşmeyi bildirmez; bilinen tek şey komutların kabul edildiğidir.
+pub const PAIR_SENT: &str = "Komutlar gönderildi. Kabloyu çıkar, kulaklığı kapatıp aç: \
+    bağlanırsa eşleştirme tamamdır.";
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 struct Update {
@@ -74,6 +78,12 @@ fn worker(commands: &Receiver<Command>, updates: &Sender<Update>, ctx: &egui::Co
     }
 }
 
+enum Pairing {
+    Idle,
+    Running(Receiver<Result<(), String>>),
+    Finished(Result<(), String>),
+}
+
 struct App {
     commands: Sender<Command>,
     updates: Receiver<Update>,
@@ -83,6 +93,8 @@ struct App {
     selected: Option<String>,
     /// Daemon'a henüz gönderilmemiş efekt seçimleri.
     drafts: HashMap<(String, Zone), (Effect, EffectArgs)>,
+    pairing: Pairing,
+    pairing_open: bool,
 }
 
 impl App {
@@ -102,6 +114,8 @@ impl App {
             command_error: None,
             selected: None,
             drafts: HashMap::new(),
+            pairing: Pairing::Idle,
+            pairing_open: false,
         }
     }
 
@@ -142,6 +156,8 @@ impl eframe::App for App {
                 .show(ui, |ui| self.content(ui, &mut commands));
         });
 
+        self.pairing_window(ui.ctx());
+
         for command in commands {
             self.send(command);
         }
@@ -174,6 +190,58 @@ impl App {
         }
         if ui.button("Yenile").clicked() {
             commands.push(Command::Refresh);
+        }
+        if ui.button("Nari eşleştir").clicked() {
+            self.pairing_open = true;
+        }
+    }
+
+    fn pairing_window(&mut self, ctx: &egui::Context) {
+        if let Pairing::Running(result) = &self.pairing {
+            match result.try_recv() {
+                Ok(result) => self.pairing = Pairing::Finished(result),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.pairing = Pairing::Finished(Err("eşleştirme yarıda kesildi".into()));
+                }
+            }
+        }
+        let mut start = false;
+        egui::Window::new("Nari eşleştirme")
+            .open(&mut self.pairing_open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("1. USB alıcısını tak.");
+                ui.label("2. Kulaklığı şarj kablosuyla bilgisayara bağla ve aç.");
+                match &self.pairing {
+                    Pairing::Idle => {}
+                    Pairing::Running(_) => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Eşleştiriliyor, kabloyu çıkarma.");
+                        });
+                        return;
+                    }
+                    Pairing::Finished(Ok(())) => {
+                        ui.colored_label(GREEN, PAIR_SENT);
+                    }
+                    Pairing::Finished(Err(error)) => {
+                        ui.colored_label(WARNING, error.as_str());
+                    }
+                }
+                start = ui.button("Eşleştir").clicked();
+            });
+        if start {
+            let (tx, rx) = channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let result = pairing::pair_nari().map_err(|error| format!("{error:#}"));
+                // Pencere kapandıysa sonucu bekleyen kimse yoktur.
+                tx.send(result).ok();
+                ctx.request_repaint();
+            });
+            self.pairing = Pairing::Running(rx);
         }
     }
 
@@ -419,6 +487,16 @@ mod tests {
     }
 
     #[test]
+    fn pairing_error_is_shown_and_can_be_retried() {
+        let (mut harness, _commands) = harness(with_cobra());
+        harness.state_mut().pairing_open = true;
+        harness.state_mut().pairing = Pairing::Finished(Err("alıcı yok".into()));
+        harness.run();
+        harness.get_by_label("alıcı yok");
+        harness.get_by_label("Eşleştir");
+    }
+
+    #[test]
     fn battery_text_reports_unreadable_level() {
         let battery = Battery {
             percent: None,
@@ -432,6 +510,8 @@ mod tests {
     #[ignore = "GPU gerektirir, target/screenshot.png yazar"]
     fn screenshot() {
         let (mut harness, _commands) = harness(with_cobra());
+        harness.state_mut().pairing_open = true;
+        harness.run();
         harness
             .render()
             .unwrap()

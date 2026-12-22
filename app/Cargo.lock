@@ -2877,6 +2877,7 @@ dependencies = [
  "clap",
  "eframe",
  "egui_kittest",
+ "libc",
  "serde",
  "zbus",
  "zbus_xml",
