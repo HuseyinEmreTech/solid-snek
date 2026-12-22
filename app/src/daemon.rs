@@ -15,6 +15,9 @@ use crate::lang::t;
 use crate::preferences::Preferences;
 
 const BUS: &str = "org.linrazer";
+const STOCK_BUS: &str = "org.razer";
+const DBUS_PATH: &str = "/org/freedesktop/DBus";
+const DBUS_NAME: &str = "org.freedesktop.DBus";
 const ROOT_PATH: &str = "/org/razer";
 const MISC: &str = "razer.device.misc";
 const POWER: &str = "razer.device.power";
@@ -487,6 +490,40 @@ impl Capabilities {
 
 pub struct Client {
     connection: Connection,
+    bus: &'static str,
+}
+
+/// İki servis de aynı nesne yollarını sunar; önce bu çatalınkini, sonra dağıtımınkini seçer.
+fn choose_bus(linrazer: bool, razer: bool, activatable: &[String]) -> Option<&'static str> {
+    if linrazer {
+        Some(BUS)
+    } else if razer {
+        Some(STOCK_BUS)
+    } else if activatable.iter().any(|name| name == BUS) {
+        Some(BUS)
+    } else if activatable.iter().any(|name| name == STOCK_BUS) {
+        Some(STOCK_BUS)
+    } else {
+        None
+    }
+}
+
+fn dbus_call<B, R>(connection: &Connection, method: &str, body: &B) -> Result<R>
+where
+    B: serde::Serialize + DynamicType,
+    R: serde::de::DeserializeOwned + zbus::zvariant::Type,
+{
+    let reply = connection
+        .call_method(Some(DBUS_NAME), DBUS_PATH, Some(DBUS_NAME), method, body)
+        .with_context(|| format!("{DBUS_NAME}.{method}"))?;
+    reply
+        .body()
+        .deserialize()
+        .with_context(|| format!("{DBUS_NAME}.{method}"))
+}
+
+fn has_owner(connection: &Connection, name: &str) -> bool {
+    dbus_call::<_, bool>(connection, "NameHasOwner", &(name,)).unwrap_or(false)
 }
 
 impl Client {
@@ -495,7 +532,16 @@ impl Client {
             "oturum D-Bus'ına bağlanılamadı",
             "could not connect to the session D-Bus",
         ))?;
-        Ok(Self { connection })
+        let linrazer = has_owner(&connection, BUS);
+        let razer = !linrazer && has_owner(&connection, STOCK_BUS);
+        let activatable = if linrazer || razer {
+            Vec::new()
+        } else {
+            dbus_call::<_, Vec<String>>(&connection, "ListActivatableNames", &())
+                .unwrap_or_default()
+        };
+        let bus = choose_bus(linrazer, razer, &activatable).ok_or(DaemonMissing)?;
+        Ok(Self { connection, bus })
     }
 
     fn call<B, R>(&self, path: &str, interface: &str, method: &str, body: &B) -> Result<R>
@@ -505,7 +551,7 @@ impl Client {
     {
         let reply = self
             .connection
-            .call_method(Some(BUS), path, Some(interface), method, body)
+            .call_method(Some(self.bus), path, Some(interface), method, body)
             .map_err(explain)?;
         reply
             .body()
@@ -551,7 +597,8 @@ impl Client {
                 .call(path, POWER, "getBattery", &())
                 .ok()
                 .filter(|percent: &f64| *percent >= 0.0),
-            charging: self.call(path, POWER, "isCharging", &()).unwrap_or(false),
+            charging: caps.has(POWER, "isCharging")
+                && self.call(path, POWER, "isCharging", &()).unwrap_or(false),
         })
     }
 
@@ -707,7 +754,7 @@ impl Client {
     }
 
     fn dpi(&self, path: &str, caps: &Capabilities) -> Option<Dpi> {
-        if !caps.has(DPI, "setDPI") {
+        if !caps.has(DPI, "setDPI") || !caps.has(DPI, "getDPI") {
             return None;
         }
         let current: Vec<i32> = self.call(path, DPI, "getDPI", &()).ok()?;
@@ -715,8 +762,10 @@ impl Client {
         let max = if single_axis {
             let available: Vec<i32> = self.call(path, DPI, "availableDPI", &()).ok()?;
             available.into_iter().max()?
-        } else {
+        } else if caps.has(DPI, "maxDPI") {
             self.call(path, DPI, "maxDPI", &()).ok()?
+        } else {
+            return None;
         };
         let x = u16::try_from(*current.first()?).ok()?;
         Some(Dpi {
@@ -1023,7 +1072,7 @@ fn explain(error: zbus::Error) -> anyhow::Error {
     error.into()
 }
 
-fn start_daemon() -> Result<()> {
+pub fn start_daemon() -> Result<()> {
     let output = std::process::Command::new("systemctl")
         .args(["--user", "start", "openrazer-daemon.service"])
         .output()
@@ -1168,5 +1217,31 @@ mod tests {
             ..dpi
         };
         assert_eq!(single.target(1800, None).unwrap(), (1800, 0));
+    }
+
+    #[test]
+    fn the_bus_is_this_forks_when_reachable_then_the_stock_one() {
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(choose_bus(true, true, &[]), Some(BUS));
+        assert_eq!(choose_bus(false, true, &[]), Some(STOCK_BUS));
+        assert_eq!(choose_bus(true, false, &names(&[STOCK_BUS])), Some(BUS));
+        assert_eq!(
+            choose_bus(false, false, &names(&[STOCK_BUS])),
+            Some(STOCK_BUS)
+        );
+        assert_eq!(
+            choose_bus(false, false, &names(&[STOCK_BUS, BUS])),
+            Some(BUS)
+        );
+        assert_eq!(
+            choose_bus(false, false, &names(&["org.example.Other"])),
+            None
+        );
+        assert_eq!(choose_bus(false, false, &[]), None);
     }
 }

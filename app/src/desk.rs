@@ -465,14 +465,24 @@ impl Lane {
 
 /// Işık karelerini gönderen iş parçacığı. Kanal kapanınca biter.
 pub fn play(shows: &Receiver<Show>) {
-    let Ok(client) = Client::connect() else {
-        return;
+    // Servis pencere açıldıktan sonra kurulabilir ya da onarılabilir.
+    let mut pending = Vec::new();
+    let client = loop {
+        match Client::connect() {
+            Ok(client) => break client,
+            Err(_) => match shows.recv() {
+                Ok(show) => pending.push(show),
+                Err(_) => return,
+            },
+        }
     };
     let mut playing: Option<Frames> = None;
     let mut until: Option<Instant> = None;
     let mut lanes = [Lane::new(true), Lane::new(false)];
     loop {
-        let next = if playing.is_some() {
+        let next = if !pending.is_empty() {
+            None
+        } else if playing.is_some() {
             match shows.try_recv() {
                 Ok(show) => Some(show),
                 Err(TryRecvError::Empty) => None,
@@ -489,7 +499,7 @@ pub fn play(shows: &Receiver<Show>) {
                 Err(_) => return,
             }
         };
-        for show in next.into_iter().chain(shows.try_iter()) {
+        for show in pending.drain(..).chain(next).chain(shows.try_iter()) {
             match show {
                 Show::Play { scene } => {
                     playing = Some(Frames::new(*scene));
