@@ -4,10 +4,12 @@ mod daemon;
 mod gui;
 mod pairing;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 
-use daemon::{Client, Command, Device, Effect, EffectArgs, Rgb, Zone, find_device};
+use daemon::{
+    Client, Command, Device, DpiStages, Effect, EffectArgs, Rgb, Setting, Zone, find_device,
+};
 
 /// Razer cihazlarını yönetir. Komut verilmezse pencere açılır.
 #[derive(Parser)]
@@ -61,6 +63,23 @@ enum DaemonAction {
         x: u16,
         y: Option<u16>,
     },
+    /// DPI düğmesiyle gezilen kademeleri ayarlar (en çok 5)
+    DpiStages {
+        device: String,
+        #[arg(required = true, num_args = 1..=daemon::MAX_DPI_STAGES)]
+        values: Vec<u16>,
+        /// Etkin kademe, 1'den başlar
+        #[arg(long, default_value_t = 1)]
+        active: u8,
+    },
+    /// Tepki hızını (Hz) ayarlar
+    PollRate { device: String, hz: u16 },
+    /// Oyun modunu açar/kapatır (Super, Alt+Tab ve Alt+F4 kapanır)
+    GameMode { device: String, state: Switch },
+    /// Kablosuz cihazın kaç dakika sonra uyuyacağını ayarlar (1-15)
+    IdleTime { device: String, minutes: u16 },
+    /// Düşük pil uyarısı eşiğini ayarlar (yüzde 5-25)
+    LowBattery { device: String, percent: u8 },
     /// Bir cihaza verilen efekt ve parlaklığın diğerlerine de uygulanmasını açar/kapatır
     Sync { state: Switch },
 }
@@ -138,9 +157,55 @@ fn run(action: DaemonAction) -> Result<()> {
                 y,
             }
         }
+        DaemonAction::DpiStages {
+            device,
+            values,
+            active,
+        } => {
+            let device = find_device(&devices, &device)?;
+            let dpi = device.dpi.with_context(|| {
+                format!("{} DPI desteklemiyor ya da şu an okunamıyor", device.name)
+            })?;
+            let values = values
+                .into_iter()
+                .map(|value| dpi.target(value, None))
+                .collect::<Result<_>>()?;
+            setting(device, Setting::DpiStages(DpiStages { active, values }))
+        }
+        DaemonAction::PollRate { device, hz } => {
+            let device = find_device(&devices, &device)?;
+            if let Some(rate) = &device.settings.poll_rate {
+                ensure!(
+                    rate.supported.contains(&hz),
+                    "{} şu hızları destekliyor: {:?}",
+                    device.name,
+                    rate.supported
+                );
+            }
+            setting(device, Setting::PollRate(hz))
+        }
+        DaemonAction::GameMode { device, state } => setting(
+            find_device(&devices, &device)?,
+            Setting::GameMode(matches!(state, Switch::On)),
+        ),
+        DaemonAction::IdleTime { device, minutes } => setting(
+            find_device(&devices, &device)?,
+            Setting::IdleMinutes(minutes),
+        ),
+        DaemonAction::LowBattery { device, percent } => setting(
+            find_device(&devices, &device)?,
+            Setting::LowBattery(percent),
+        ),
         DaemonAction::Sync { state } => Command::SyncEffects(matches!(state, Switch::On)),
     };
     client.run(&command)
+}
+
+fn setting(device: &Device, setting: Setting) -> Command {
+    Command::Setting {
+        serial: device.serial.clone(),
+        setting,
+    }
 }
 
 fn print_device(device: &Device) {
@@ -150,6 +215,40 @@ fn print_device(device: &Device) {
     }
     if let Some(dpi) = device.dpi {
         println!("  DPI: {} x {} (en çok {})", dpi.x, dpi.y, dpi.max);
+    }
+    let settings = &device.settings;
+    if let Some(stages) = &settings.dpi_stages {
+        let values: Vec<String> = stages
+            .values
+            .iter()
+            .map(|(x, y)| {
+                if x == y {
+                    x.to_string()
+                } else {
+                    format!("{x}x{y}")
+                }
+            })
+            .collect();
+        println!(
+            "  DPI kademeleri: {} (etkin: {}.)",
+            values.join(", "),
+            stages.active
+        );
+    }
+    if let Some(rate) = &settings.poll_rate {
+        println!(
+            "  Tepki hızı: {} Hz (seçenekler: {:?})",
+            rate.hz, rate.supported
+        );
+    }
+    if let Some(enabled) = settings.game_mode {
+        println!("  Oyun modu: {}", if enabled { "açık" } else { "kapalı" });
+    }
+    if let Some(minutes) = settings.idle_minutes {
+        println!("  Uyku süresi: {minutes} dk");
+    }
+    if let Some(percent) = settings.low_battery {
+        println!("  Düşük pil eşiği: %{percent}");
     }
     for state in &device.zones {
         let brightness = state

@@ -1,6 +1,7 @@
 //! egui penceresi. D-Bus çağrıları ayrı iş parçacığında yapılır ki pencere donmasın.
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::Duration;
 
@@ -8,7 +9,8 @@ use anyhow::{Result, anyhow};
 use eframe::egui::{self, Color32, RichText, Slider};
 
 use crate::daemon::{
-    Battery, Client, Command, Device, Effect, EffectArgs, Snapshot, Zone, ZoneState,
+    Battery, Client, Command, Device, DpiStages, Effect, EffectArgs, IDLE_MINUTES,
+    LOW_BATTERY_PERCENT, MAX_DPI_STAGES, Setting, Settings, Snapshot, Zone, ZoneState,
 };
 use crate::pairing;
 
@@ -278,6 +280,7 @@ impl App {
             None => format!("Seri no {}", device.serial),
         });
         dpi_section(ui, device, commands);
+        settings_section(ui, device, commands);
         for state in &mut device.zones {
             let draft = self
                 .drafts
@@ -325,6 +328,98 @@ fn dpi_section(ui: &mut egui::Ui, device: &mut Device, commands: &mut Vec<Comman
             });
         }
     });
+}
+
+fn settings_section(ui: &mut egui::Ui, device: &mut Device, commands: &mut Vec<Command>) {
+    let range = device.dpi.map(crate::daemon::Dpi::range);
+    let settings = &mut device.settings;
+    if *settings == Settings::default() {
+        return;
+    }
+    let mut changed = Vec::new();
+    ui.group(|ui| {
+        ui.set_width(ui.available_width());
+        ui.strong("Ayarlar");
+        if let (Some(stages), Some(range)) = (&mut settings.dpi_stages, range)
+            && stages_row(ui, stages, range)
+        {
+            changed.push(Setting::DpiStages(stages.clone()));
+        }
+        if let Some(rate) = &mut settings.poll_rate {
+            egui::ComboBox::new((&device.serial, "poll"), "Tepki hızı")
+                .selected_text(format!("{} Hz", rate.hz))
+                .show_ui(ui, |ui| {
+                    for hz in &rate.supported {
+                        if ui
+                            .selectable_value(&mut rate.hz, *hz, format!("{hz} Hz"))
+                            .changed()
+                        {
+                            changed.push(Setting::PollRate(*hz));
+                        }
+                    }
+                });
+        }
+        if let Some(enabled) = &mut settings.game_mode
+            && ui
+                .checkbox(enabled, "Oyun modu (Super, Alt+Tab, Alt+F4 kapalı)")
+                .changed()
+        {
+            changed.push(Setting::GameMode(*enabled));
+        }
+        if let Some(minutes) = &mut settings.idle_minutes {
+            let slider = Slider::new(minutes, IDLE_MINUTES)
+                .suffix(" dk")
+                .text("Uyku süresi");
+            if is_committed(&ui.add(slider)) {
+                changed.push(Setting::IdleMinutes(*minutes));
+            }
+        }
+        if let Some(percent) = &mut settings.low_battery {
+            let slider = Slider::new(percent, LOW_BATTERY_PERCENT)
+                .suffix("%")
+                .text("Düşük pil eşiği");
+            if is_committed(&ui.add(slider)) {
+                changed.push(Setting::LowBattery(*percent));
+            }
+        }
+    });
+    commands.extend(changed.into_iter().map(|setting| Command::Setting {
+        serial: device.serial.clone(),
+        setting,
+    }));
+}
+
+/// Kademeler değiştiyse doğru döner.
+fn stages_row(ui: &mut egui::Ui, stages: &mut DpiStages, range: RangeInclusive<u16>) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("DPI kademeleri");
+        for (number, (x, y)) in (1..).zip(&mut stages.values) {
+            let label = ui.selectable_value(&mut stages.active, number, format!("{number}."));
+            changed |= label.changed();
+            // Eksenleri farklı kademe pencereden değiştirilmez, yoksa Y değeri kaybolur.
+            if x != y {
+                ui.label(format!("{x}×{y}"));
+                continue;
+            }
+            let value = egui::DragValue::new(x).range(range.clone()).speed(50);
+            changed |= is_committed(&ui.add(value).labelled_by(label.id));
+            *y = *x;
+        }
+        if stages.values.len() < MAX_DPI_STAGES
+            && ui.button("Kademe ekle").clicked()
+            && let Some(last) = stages.values.last().copied()
+        {
+            stages.values.push(last);
+            changed = true;
+        }
+        if stages.values.len() > 1 && ui.button("Sonuncuyu sil").clicked() {
+            stages.values.pop();
+            stages.active = stages.active.min(stages.values.len() as u8);
+            changed = true;
+        }
+    });
+    changed
 }
 
 fn zone_section(
@@ -416,7 +511,7 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
-    use crate::daemon::Dpi;
+    use crate::daemon::{Dpi, PollRate};
 
     fn cobra() -> Device {
         Device {
@@ -434,6 +529,19 @@ mod tests {
                 max: 30000,
                 single_axis: false,
             }),
+            settings: Settings {
+                poll_rate: Some(PollRate {
+                    hz: 1000,
+                    supported: vec![125, 500, 1000],
+                }),
+                game_mode: Some(false),
+                dpi_stages: Some(DpiStages {
+                    active: 2,
+                    values: vec![(800, 800), (1600, 1600)],
+                }),
+                idle_minutes: Some(5),
+                low_battery: Some(15),
+            },
             zones: vec![ZoneState {
                 zone: Zone::Main,
                 effects: vec![Effect::None, Effect::Static, Effect::Wave],
@@ -477,6 +585,23 @@ mod tests {
                 zone: Zone::Main,
                 effect: Effect::Static,
                 args: EffectArgs::default(),
+            }]
+        );
+    }
+
+    #[test]
+    fn removing_the_active_stage_selects_the_new_last_one() {
+        let (mut harness, commands) = harness(with_cobra());
+        harness.get_by_label("Sonuncuyu sil").click();
+        harness.run();
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [Command::Setting {
+                serial: "PM1".into(),
+                setting: Setting::DpiStages(DpiStages {
+                    active: 1,
+                    values: vec![(800, 800)],
+                }),
             }]
         );
     }

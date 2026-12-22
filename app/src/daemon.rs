@@ -1,6 +1,7 @@
 //! OpenRazer daemon'ı ile oturum D-Bus'ı üzerinden konuşur.
 
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -9,7 +10,17 @@ use zbus::zvariant::DynamicType;
 
 const BUS: &str = "org.linrazer";
 const ROOT_PATH: &str = "/org/razer";
+const MISC: &str = "razer.device.misc";
+const POWER: &str = "razer.device.power";
+const DPI: &str = "razer.device.dpi";
+const GAME_MODE: &str = "razer.device.led.gamemode";
 const MIN_DPI: u16 = 100;
+/// Sürücü bu sınırların dışını sessizce kırpar.
+pub const IDLE_MINUTES: RangeInclusive<u16> = 1..=15;
+pub const LOW_BATTERY_PERCENT: RangeInclusive<u8> = 5..=25;
+pub const MAX_DPI_STAGES: usize = 5;
+/// Daemon'ın dalgacık karesi arası, saniye; resmi istemciyle aynı.
+const RIPPLE_INTERVAL: f64 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub [u8; 3]);
@@ -103,10 +114,14 @@ pub enum Effect {
     BreathDual,
     BreathRandom,
     Starlight,
+    StarlightSingle,
+    StarlightDual,
+    Ripple,
+    RippleRandom,
 }
 
 impl Effect {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 14] = [
         Self::None,
         Self::Static,
         Self::Spectrum,
@@ -117,6 +132,10 @@ impl Effect {
         Self::BreathDual,
         Self::BreathRandom,
         Self::Starlight,
+        Self::StarlightSingle,
+        Self::StarlightDual,
+        Self::Ripple,
+        Self::RippleRandom,
     ];
 
     pub fn label(self) -> &'static str {
@@ -130,29 +149,48 @@ impl Effect {
             Self::BreathSingle => "Nefes (tek renk)",
             Self::BreathDual => "Nefes (iki renk)",
             Self::BreathRandom => "Nefes (rastgele)",
-            Self::Starlight => "Yıldız ışığı",
+            Self::Starlight => "Yıldız ışığı (rastgele)",
+            Self::StarlightSingle => "Yıldız ışığı (tek renk)",
+            Self::StarlightDual => "Yıldız ışığı (iki renk)",
+            Self::Ripple => "Dalgacık",
+            Self::RippleRandom => "Dalgacık (rastgele)",
         }
     }
 
     pub fn color_count(self) -> usize {
         match self {
-            Self::Static | Self::Reactive | Self::BreathSingle => 1,
-            Self::BreathDual => 2,
+            Self::Static
+            | Self::Reactive
+            | Self::BreathSingle
+            | Self::StarlightSingle
+            | Self::Ripple => 1,
+            Self::BreathDual | Self::StarlightDual => 2,
             Self::None
             | Self::Spectrum
             | Self::Wave
             | Self::Wheel
             | Self::BreathRandom
-            | Self::Starlight => 0,
+            | Self::Starlight
+            | Self::RippleRandom => 0,
         }
     }
 
     pub fn has_speed(self) -> bool {
-        matches!(self, Self::Reactive | Self::Starlight)
+        matches!(
+            self,
+            Self::Reactive | Self::Starlight | Self::StarlightSingle | Self::StarlightDual
+        )
     }
 
     pub fn has_direction(self) -> bool {
         matches!(self, Self::Wave | Self::Wheel)
+    }
+
+    fn interface(self, zone: Zone) -> &'static str {
+        match self {
+            Self::Ripple | Self::RippleRandom => "razer.device.lighting.custom",
+            _ => zone.effect_interface(),
+        }
     }
 
     fn method(self, zone: Zone) -> String {
@@ -167,6 +205,10 @@ impl Effect {
             Self::BreathDual => "BreathDual",
             Self::BreathRandom => "BreathRandom",
             Self::Starlight => "StarlightRandom",
+            Self::StarlightSingle => "StarlightSingle",
+            Self::StarlightDual => "StarlightDual",
+            Self::Ripple => "Ripple",
+            Self::RippleRandom => "RippleRandomColour",
         };
         format!("set{}{suffix}", zone.infix())
     }
@@ -216,6 +258,40 @@ pub struct Dpi {
     pub single_axis: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PollRate {
+    pub hz: u16,
+    /// Eski farelerde daemon listeyi bildirmez.
+    pub supported: Vec<u16>,
+}
+
+/// Farenin DPI düğmesiyle gezilen kademeler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DpiStages {
+    /// 1'den başlar.
+    pub active: u8,
+    pub values: Vec<(u16, u16)>,
+}
+
+/// Her biri yalnızca cihaz destekliyor ve şu an okunabiliyorsa doludur.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Settings {
+    pub poll_rate: Option<PollRate>,
+    pub game_mode: Option<bool>,
+    pub dpi_stages: Option<DpiStages>,
+    pub idle_minutes: Option<u16>,
+    pub low_battery: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Setting {
+    PollRate(u16),
+    GameMode(bool),
+    DpiStages(DpiStages),
+    IdleMinutes(u16),
+    LowBattery(u8),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Device {
     pub serial: String,
@@ -224,6 +300,7 @@ pub struct Device {
     pub firmware: Option<String>,
     pub battery: Option<Battery>,
     pub dpi: Option<Dpi>,
+    pub settings: Settings,
     pub zones: Vec<ZoneState>,
 }
 
@@ -251,6 +328,10 @@ pub enum Command {
         serial: String,
         x: u16,
         y: u16,
+    },
+    Setting {
+        serial: String,
+        setting: Setting,
     },
     SyncEffects(bool),
 }
@@ -281,7 +362,7 @@ impl Capabilities {
     fn effects(&self, zone: Zone) -> Vec<Effect> {
         Effect::ALL
             .into_iter()
-            .filter(|effect| self.has(zone.effect_interface(), &effect.method(zone)))
+            .filter(|effect| self.has(effect.interface(zone), &effect.method(zone)))
             .collect()
     }
 }
@@ -325,9 +406,6 @@ impl Client {
     }
 
     fn device(&self, serial: String) -> Result<Device> {
-        const MISC: &str = "razer.device.misc";
-        const POWER: &str = "razer.device.power";
-
         let path = device_path(&serial);
         let xml: String = self.call(
             &path,
@@ -370,13 +448,46 @@ impl Client {
             firmware: self.call(&path, MISC, "getFirmware", &()).ok(),
             battery,
             dpi: self.dpi(&path, &caps),
+            settings: self.settings(&path, &caps),
             zones,
             serial,
         })
     }
 
+    fn settings(&self, path: &str, caps: &Capabilities) -> Settings {
+        let poll_rate = self
+            .read::<i32>(path, caps, MISC, "getPollRate")
+            .and_then(|hz| u16::try_from(hz).ok())
+            .map(|hz| PollRate {
+                hz,
+                supported: self
+                    .read(path, caps, MISC, "getSupportedPollRates")
+                    .unwrap_or_else(|| vec![125, 500, 1000]),
+            });
+        Settings {
+            poll_rate: poll_rate.filter(|_| caps.has(MISC, "setPollRate")),
+            game_mode: self.read(path, caps, GAME_MODE, "getGameMode"),
+            dpi_stages: self
+                .read::<(u8, Vec<(u16, u16)>)>(path, caps, DPI, "getDPIStages")
+                .map(|(active, values)| DpiStages { active, values }),
+            idle_minutes: self
+                .read::<u16>(path, caps, POWER, "getIdleTime")
+                .map(|seconds| seconds.div_ceil(60)),
+            low_battery: self.read(path, caps, POWER, "getLowBatteryThreshold"),
+        }
+    }
+
+    /// Uyuyan kablosuz cihaz zaman aşımı verir; o değer bu turda boş kalır.
+    fn read<R>(&self, path: &str, caps: &Capabilities, interface: &str, method: &str) -> Option<R>
+    where
+        R: serde::de::DeserializeOwned + zbus::zvariant::Type,
+    {
+        caps.has(interface, method)
+            .then(|| self.call(path, interface, method, &()).ok())
+            .flatten()
+    }
+
     fn dpi(&self, path: &str, caps: &Capabilities) -> Option<Dpi> {
-        const DPI: &str = "razer.device.dpi";
         if !caps.has(DPI, "setDPI") {
             return None;
         }
@@ -427,10 +538,36 @@ impl Client {
             }
             Command::Dpi { serial, x, y } => {
                 let path = device_path(serial);
-                self.call(&path, "razer.device.dpi", "setDPI", &(*x, *y))
+                self.call(&path, DPI, "setDPI", &(*x, *y))
             }
+            Command::Setting { serial, setting } => self.set(&device_path(serial), setting),
             Command::SyncEffects(enabled) => {
                 self.call(ROOT_PATH, "razer.devices", "syncEffects", enabled)
+            }
+        }
+    }
+
+    fn set(&self, path: &str, setting: &Setting) -> Result<()> {
+        match setting {
+            Setting::PollRate(hz) => self.call(path, MISC, "setPollRate", hz),
+            Setting::GameMode(enabled) => self.call(path, GAME_MODE, "setGameMode", enabled),
+            Setting::DpiStages(stages) => {
+                stages.check()?;
+                self.call(path, DPI, "setDPIStages", &(stages.active, &stages.values))
+            }
+            Setting::IdleMinutes(minutes) => {
+                ensure!(
+                    IDLE_MINUTES.contains(minutes),
+                    "uyku süresi 1 ile 15 dakika arasında olmalı"
+                );
+                self.call(path, POWER, "setIdleTime", &(minutes * 60))
+            }
+            Setting::LowBattery(percent) => {
+                ensure!(
+                    LOW_BATTERY_PERCENT.contains(percent),
+                    "düşük pil eşiği %5 ile %25 arasında olmalı"
+                );
+                self.call(path, POWER, "setLowBatteryThreshold", percent)
             }
         }
     }
@@ -439,7 +576,7 @@ impl Client {
         ensure!((1..=4).contains(&args.speed), "hız 1 ile 4 arasında olmalı");
         ensure!((1..=2).contains(&args.direction), "yön 1 veya 2 olmalı");
         let path = device_path(serial);
-        let interface = zone.effect_interface();
+        let interface = effect.interface(zone);
         let method = effect.method(zone);
         let Rgb([r, g, b]) = args.color;
         let Rgb([r2, g2, b2]) = args.color2;
@@ -454,6 +591,15 @@ impl Client {
             Effect::Reactive => self.call(&path, interface, &method, &(r, g, b, args.speed)),
             Effect::BreathDual => self.call(&path, interface, &method, &(r, g, b, r2, g2, b2)),
             Effect::Starlight => self.call(&path, interface, &method, &args.speed),
+            Effect::StarlightSingle => self.call(&path, interface, &method, &(r, g, b, args.speed)),
+            Effect::StarlightDual => self.call(
+                &path,
+                interface,
+                &method,
+                &(r, g, b, r2, g2, b2, args.speed),
+            ),
+            Effect::Ripple => self.call(&path, interface, &method, &(r, g, b, RIPPLE_INTERVAL)),
+            Effect::RippleRandom => self.call(&path, interface, &method, &RIPPLE_INTERVAL),
         }
     }
 }
@@ -473,6 +619,21 @@ impl Dpi {
 
     pub fn range(self) -> std::ops::RangeInclusive<u16> {
         MIN_DPI..=self.max
+    }
+}
+
+impl DpiStages {
+    fn check(&self) -> Result<()> {
+        ensure!(
+            (1..=MAX_DPI_STAGES).contains(&self.values.len()),
+            "en az 1, en çok {MAX_DPI_STAGES} DPI kademesi olmalı"
+        );
+        ensure!(
+            (1..=self.values.len()).contains(&usize::from(self.active)),
+            "etkin kademe 1 ile {} arasında olmalı",
+            self.values.len()
+        );
+        Ok(())
     }
 }
 
@@ -527,6 +688,7 @@ mod tests {
             firmware: None,
             battery: None,
             dpi: None,
+            settings: Settings::default(),
             zones: Vec::new(),
         }
     }
@@ -555,6 +717,28 @@ mod tests {
         assert_eq!(caps.effects(Zone::Main), [Effect::Static]);
         assert_eq!(caps.effects(Zone::Logo), [Effect::Wave]);
         assert!(caps.effects(Zone::Scroll).is_empty());
+    }
+
+    #[test]
+    fn ripple_is_offered_only_for_the_whole_device() {
+        let xml = r#"<node>
+            <interface name="razer.device.lighting.custom"><method name="setRipple"/></interface>
+        </node>"#;
+        let caps = Capabilities::from_xml(xml).unwrap();
+        assert_eq!(caps.effects(Zone::Main), [Effect::Ripple]);
+        assert!(caps.effects(Zone::Logo).is_empty());
+    }
+
+    #[test]
+    fn dpi_stages_reject_bad_count_and_active_stage() {
+        let stages = |active, count| DpiStages {
+            active,
+            values: vec![(800, 800); count],
+        };
+        assert!(stages(5, 5).check().is_ok());
+        for (active, count) in [(1, 0), (1, 6), (0, 3), (4, 3)] {
+            assert!(stages(active, count).check().is_err(), "{active}/{count}");
+        }
     }
 
     #[test]
