@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Solid Snek
+GenericName=Razer device settings
+GenericName[tr]=Razer cihaz ayarları
+Comment=Light, battery and performance of Razer devices
+Comment[tr]=Razer cihazlarının ışığı, pili ve performansı
+Exec=solid-snek
+Icon=solid-snek
+Categories=Settings;HardwareSettings;
+Keywords=razer;rgb;keyboard;mouse;klavye;fare;ışık;
+StartupWMClass=solid-snek
+StartupNotify=true
