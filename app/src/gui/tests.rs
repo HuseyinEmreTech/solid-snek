@@ -129,7 +129,7 @@ impl Bench {
     }
 
     fn click_settings(&mut self) {
-        self.click(&format!("{}, ", t("Ayarlar", "Settings")));
+        self.click(t("Ayarlar", "Settings"));
     }
 
     fn click_headset(&mut self) {

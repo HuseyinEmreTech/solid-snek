@@ -34,9 +34,16 @@ pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
 }
 
 pub fn rail_item(ui: &mut Ui, selected: bool, title: &str, hint: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
+    let height = if hint.is_empty() { 40.0 } else { 58.0 };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     response.widget_info(|| {
-        WidgetInfo::selected(Role::Button, true, selected, format!("{title}, {hint}"))
+        let label = if hint.is_empty() {
+            title.to_owned()
+        } else {
+            format!("{title}, {hint}")
+        };
+        WidgetInfo::selected(Role::Button, true, selected, label)
     });
     let (fill, ink, muted) = if selected {
         (theme::INK, theme::INK_ON_LIGHT, theme::INK_ON_LIGHT)

@@ -3,10 +3,10 @@
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
-use eframe::egui::{Frame, Margin, ScrollArea, Ui};
+use eframe::egui::{Frame, Margin, Response, ScrollArea, Ui};
 
 use super::MARGIN;
-use super::widgets::{chip, heading, hint, primary, switch};
+use super::widgets::{self, chip, heading, hint, primary};
 use crate::daemon::{Command, Device};
 use crate::lang::{Language, fill, set as set_lang, t};
 use crate::pairing::{HEADSET_ID, Headset};
@@ -250,6 +250,14 @@ fn sections(
             "Solid Snek is independent software and is not affiliated with Razer.",
         ),
     );
+}
+
+/// Anahtarın iç boşluğu dışarı taşar, böylece yazısı başlıklarla aynı hizada başlar.
+fn switch(ui: &mut Ui, on: &mut bool, label: &str, hint: &str) -> Response {
+    Frame::new()
+        .outer_margin(Margin::symmetric(-12, 0))
+        .show(ui, |ui| widgets::switch(ui, on, label, hint))
+        .inner
 }
 
 fn toggle_hidden(hidden: &mut Vec<String>, id: &str) {

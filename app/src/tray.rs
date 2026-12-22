@@ -332,8 +332,9 @@ pub fn run() -> Result<()> {
                 let commands = snapshot
                     .as_ref()
                     .map_or_else(Vec::new, |snapshot| desk::own_effects(&scene, snapshot));
-                if let Some(player) = player.as_mut() {
+                if let Some(mut player) = player.take() {
                     player.send(Show::Rest(commands));
+                    player.finish();
                 }
             }
             return Ok(());
@@ -451,13 +452,20 @@ pub fn should_play(background: bool, window_open: bool, scene: Option<&Scene>) -
 
 struct Player {
     shows: Sender<Show>,
+    thread: thread::JoinHandle<()>,
 }
 
 impl Player {
     fn start() -> Self {
         let (shows, receiver) = channel();
-        thread::spawn(move || desk::play(&receiver));
-        Self { shows }
+        let thread = thread::spawn(move || desk::play(&receiver));
+        Self { shows, thread }
+    }
+
+    /// Süreç kapanmadan önce son komutların cihaza ulaşmasını bekler.
+    fn finish(self) {
+        drop(self.shows);
+        self.thread.join().ok();
     }
 
     fn send(&mut self, show: Show) {
