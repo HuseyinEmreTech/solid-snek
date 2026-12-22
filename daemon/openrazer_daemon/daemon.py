@@ -11,6 +11,7 @@ import configparser
 import logging
 import logging.handlers
 import os
+import re
 import sys
 import signal
 import time
@@ -92,6 +93,10 @@ class RazerDaemon(DBusService):
 
         # map of vid+pid to counter for serial numbers for unknown devices
         self._unknown_serial_counter: dict[tuple[int, int], int] = {}
+
+        # receivers whose mouse or keyboard is on its cable right now
+        self._idle_receivers: set[str] = set()
+        self._reload_thread = None
 
         # Check for plugdev group
         if not self._check_plugdev_group():
@@ -449,7 +454,7 @@ class RazerDaemon(DBusService):
             device_list = list(self._udev_context.list_devices(subsystem='hid'))
             test_mode = False
 
-        device_number = 0
+        device_number = len(self._razer_devices)
         for device in device_list:
 
             for device_class in self._device_classes:
@@ -477,7 +482,7 @@ class RazerDaemon(DBusService):
                             if device_match in alt_device.device_id and alt_device.device_id != sys_name and sys_path in alt_device.dbus.additional_interfaces:
                                 self.logger.warning('BUG: Device %s has already been found with interface %s. Skipping', sys_name, alt_device.device_id)
                                 double_device = True
-                        if double_device:
+                        if double_device or self._same_hardware_loaded(device_class, sys_name, sys_path):
                             continue
 
                         for alt_device in device_list:
@@ -516,6 +521,102 @@ class RazerDaemon(DBusService):
 
                     device_number += 1
 
+    @staticmethod
+    def _read_serial(sys_path):
+        """
+        Read the serial without creating a device
+
+        :return: Serial, empty if the hardware does not answer
+        :rtype: str
+        """
+        for _ in range(3):
+            try:
+                with open(os.path.join(sys_path, 'device_serial'), 'r') as serial_file:
+                    serial = serial_file.read().strip()
+            except (OSError, UnicodeDecodeError):
+                serial = ''
+            if re.fullmatch(r'[\dA-Z]+', serial):
+                return serial
+            time.sleep(0.1)
+        return ''
+
+    def _cable_connected(self, receiver_class):
+        """
+        Check if the hardware that belongs to a receiver is also connected with its cable
+        """
+        base_name = re.sub(r'(Wireless|Receiver)$', '', receiver_class.__name__)
+        if base_name == receiver_class.__name__:
+            return False
+
+        cable_classes = [cls for cls in self._device_classes if cls.__name__ in (base_name, base_name + 'Wired')]
+        for device in self._udev_context.list_devices(subsystem='hid'):
+            for cls in cable_classes:
+                try:
+                    if cls.match(device.sys_name, device.sys_path):
+                        return True
+                except FileNotFoundError:  # unplugged while listing
+                    pass
+        return False
+
+    def _same_hardware_loaded(self, device_class, sys_name, sys_path):
+        """
+        Check if a new HID device is hardware that is already loaded
+
+        A wireless device has the same serial on its receiver and on its cable, but only one D-Bus object can have
+        that serial. The receiver gets no answers while the cable is in, so the cable takes over.
+
+        :return: True if the HID device must not be loaded
+        :rtype: bool
+        """
+        serial = self._read_serial(sys_path)
+
+        if self._cable_connected(device_class) and (not serial or serial in self._razer_devices):
+            self.logger.info('%s is connected with its cable, not using receiver %s', device_class.__name__, sys_name)
+            self._idle_receivers.add(sys_name)
+            return True
+
+        if not serial:
+            return False
+
+        for loaded in self._razer_devices.devices:
+            if loaded.serial == serial and loaded.device_id.split('.')[0] == sys_name.split('.')[0]:
+                # Another interface of the same USB device
+                if sys_path not in loaded.dbus.additional_interfaces:
+                    loaded.dbus.additional_interfaces.append(sys_path)
+                return True
+
+            # A receiver whose hardware was asleep when it was loaded has a generated serial
+            asleep = loaded.serial.startswith('UNKNOWN_') and self._cable_connected(type(loaded.dbus))
+            if loaded.serial == serial or asleep:
+                self._idle_receivers.add(loaded.device_id)
+                self._unload_device(loaded)
+                self.device_removed()
+        return False
+
+    def _reload_receivers(self):
+        """
+        Go back to the receiver after the cable was unplugged, as soon as the hardware answers
+        """
+        delay = 2
+        while self._idle_receivers:
+            time.sleep(delay)
+            delay = min(delay + 1, 15)
+
+            hid_devices = {device.sys_name: device.sys_path for device in self._udev_context.list_devices(subsystem='hid')}
+            self._idle_receivers &= hid_devices.keys()
+            for sys_name in list(self._idle_receivers):
+                receiver_class = next((cls for cls in self._device_classes if cls.match(sys_name, hid_devices[sys_name])), None)
+                if receiver_class is None:
+                    self._idle_receivers.discard(sys_name)
+                elif self._cable_connected(receiver_class):
+                    return  # Unplugging the cable starts this again
+                elif self._read_serial(hid_devices[sys_name]):
+                    self._load_devices()
+                    self.device_added()
+                    usb_id = sys_name.split('.')[0]
+                    self._idle_receivers = {name for name in self._idle_receivers if name.split('.')[0] != usb_id}
+                    break
+
     def _add_device(self, device):
         """
         Add device event from udev
@@ -532,6 +633,9 @@ class RazerDaemon(DBusService):
                 continue
 
             if device_class.match(sys_name, sys_path):  # Check it matches sys/ ID format and has device_type file
+                if self._same_hardware_loaded(device_class, sys_name, sys_path):
+                    continue
+
                 self.logger.info('Found valid device.%d: %s', device_number, sys_name)
                 razer_device = device_class(device_path=sys_path, device_number=device_number, config=self._config,
                                             persistence=self._persistence, testing=self._test_dir is not None,
@@ -570,19 +674,29 @@ class RazerDaemon(DBusService):
 
         try:
             device = self._razer_devices[device_id]
-
-            device.dbus.close()
-            device.dbus.remove_from_connection()
-            self.write_persistence(self._persistence_file)
-            self.logger.warning("Removing %s", device_id)
-
-            # Delete device
-            del self._razer_devices[device.device_id]
-            self.device_removed()
-
         except IndexError:  # Why didn't i set it up as KeyError
             # It will return "extra" events for the additional usb interfaces bound to the driver
-            pass
+            return
+
+        self._unload_device(device)
+        self.device_removed()
+
+        if self._idle_receivers and not (self._reload_thread and self._reload_thread.is_alive()):
+            self._reload_thread = threading.Thread(target=self._reload_receivers, daemon=True)
+            self._reload_thread.start()
+
+    def _unload_device(self, device):
+        """
+        Save the state of a device and remove it from D-Bus
+
+        :param device: Loaded device
+        :type device: openrazer_daemon.device.Device
+        """
+        device.dbus.close()
+        device.dbus.remove_from_connection()
+        self.write_persistence(self._persistence_file)
+        self.logger.warning("Removing %s", device.device_id)
+        del self._razer_devices[device.device_id]
 
     def _udev_input_event(self, device):
         """

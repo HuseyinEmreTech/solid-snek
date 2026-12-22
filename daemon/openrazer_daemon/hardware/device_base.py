@@ -1199,13 +1199,16 @@ class RazerDevice(DBusService):
             if 'get_dpi_xy' in self.METHODS:
                 dpi_func = getattr(self, "getDPI", None)
                 if dpi_func is not None:
-                    self.dpi = dpi_func()
+                    try:
+                        self.dpi = dpi_func()
+                    except OSError:  # A receiver does not answer while its mouse is on the cable
+                        self.logger.warning("Could not read the DPI, keeping the last known value")
 
             if self.DRIVER_MODE:
                 # Set back to device mode
                 try:
                     self.set_device_mode(0x00, 0x00)  # Device mode
-                except FileNotFoundError:
+                except OSError:
                     pass
 
             self._close()
