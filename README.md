@@ -15,6 +15,7 @@
 - **Light across devices.** Drag the keyboard and mouse to where they sit on your desk. The light then flows from one to the other.
 - **Effect speed.** Five steps, from very slow to very fast.
 - **See it first.** The screen shows your own keyboard in the colors it is about to get.
+- **Device pictures.** The side bar and each device page show the device's picture. Pictures are downloaded from Razer's site once and kept; turn them off in Settings.
 - **Per-key colors.** Paint keys with a brush.
 - **Mouse and keyboard settings.** DPI stages, polling rate, sleep time, low battery warning and game mode.
 - **More lights.** Charging states, ARGB controllers with per-channel brightness and LED counts, three-color breathing, blinking, plain on and pulsate effects, charging color and the logo switch.

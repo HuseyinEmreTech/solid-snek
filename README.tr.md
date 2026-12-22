@@ -15,6 +15,7 @@
 - **Cihazlar arasında akan ışık.** Klavyeyi ve fareyi masandaki yerlerine sürükle, ışık birinden ötekine geçsin.
 - **Efekt hızı.** Çok yavaştan çok hızlıya beş kademe.
 - **Önce ekranda gör.** Ekranda kendi klavyen, alacağı renklerle görünür.
+- **Cihaz resimleri.** Kenar çubuğu ve her cihaz sayfası cihazın resmini gösterir. Resimler Razer'ın sitesinden bir kez indirilir ve saklanır; Ayarlar'dan kapatılabilir.
 - **Tuş tuş renk.** Tuşları fırçayla boya.
 - **Fare ve klavye ayarları.** DPI kademeleri, tepki hızı, uyku süresi, düşük pil uyarısı ve oyun modu.
 - **Daha çok ışık.** Şarj durumları, kanal başına parlaklık ve LED sayılı ARGB denetleyiciler, üç renkli nefes, yanıp sönme, sade açık ve nabız efektleri, şarj rengi ve logo ışığı.
