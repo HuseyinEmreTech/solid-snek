@@ -1,4 +1,4 @@
-//! Tuş yeniden eşleme ve makrolar. `rustyrazer remap` alt komutu burada yaşar.
+//! Tuş yeniden eşleme ve makrolar. `solid-snek remap` alt komutu burada yaşar.
 //!
 //! Gerçek aygıtlara dokunan tek yer `run_loop`'tur; tüm kararlar I/O'suz `Engine`'de
 //! alınır, böylece davranışın tamamı birim testlerle sınanabilir.
@@ -23,7 +23,7 @@ use serde::Deserialize;
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 /// Sanal aygıtın adı; kendimizi eşleştirmemek için BUS_VIRTUAL da elenir.
-const VIRTUAL_NAME: &[u8] = b"rustyrazer remap";
+const VIRTUAL_NAME: &[u8] = b"solid-snek remap";
 
 // Yapılandırma
 
@@ -525,7 +525,7 @@ fn config_path() -> Result<PathBuf> {
             PathBuf::from(home).join(".config")
         }
     };
-    Ok(dir.join("rustyrazer").join("remap.toml"))
+    Ok(dir.join("solid-snek").join("remap.toml"))
 }
 
 fn load_engine() -> Result<Engine> {
@@ -539,7 +539,7 @@ fn load_engine() -> Result<Engine> {
 
 // Komut satırı
 
-/// `rustyrazer remap` alt komutunun seçenekleri.
+/// `solid-snek remap` alt komutunun seçenekleri.
 #[derive(Args)]
 pub struct RemapArgs {
     /// Yalnızca yapılandırmayı denetleyip özet yazdırır.

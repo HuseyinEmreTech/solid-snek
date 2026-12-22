@@ -2918,23 +2918,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "rustyrazer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "eframe",
- "egui_kittest",
- "evdev",
- "libc",
- "serde",
- "signal-hook",
- "toml",
- "zbus",
- "zbus_xml",
-]
-
-[[package]]
 name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3184,6 +3167,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "solid-snek"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "eframe",
+ "egui_kittest",
+ "evdev",
+ "libc",
+ "serde",
+ "signal-hook",
+ "toml",
+ "zbus",
+ "zbus_xml",
 ]
 
 [[package]]

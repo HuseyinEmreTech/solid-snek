@@ -31,13 +31,13 @@ struct Update {
 pub fn run() -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_app_id("rustyrazer")
+            .with_app_id("solid-snek")
             .with_inner_size([860.0, 600.0])
             .with_min_inner_size([560.0, 360.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "RustyRazer",
+        "Solid Snek",
         options,
         Box::new(|cc| {
             let (command_tx, command_rx) = channel();
@@ -170,7 +170,7 @@ impl eframe::App for App {
 impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
         ui.add_space(8.0);
-        ui.heading(RichText::new("RustyRazer").color(GREEN).strong());
+        ui.heading(RichText::new("Solid Snek").color(GREEN).strong());
         ui.separator();
         if let Some(Ok(snapshot)) = &mut self.snapshot {
             for device in &snapshot.devices {

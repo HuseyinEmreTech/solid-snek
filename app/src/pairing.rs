@@ -124,7 +124,7 @@ fn open(node: &HidNode) -> Result<File> {
             let error = anyhow::Error::new(error);
             if denied {
                 error.context(format!(
-                    "{} için izin yok: install_files/udev/71-rustyrazer.rules kurulmalı",
+                    "{} için izin yok: install_files/udev/71-solid-snek.rules kurulmalı",
                     node.path.display()
                 ))
             } else {
