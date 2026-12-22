@@ -41,7 +41,7 @@ def set_charging_brightness(self, brightness):
         driver_file.write(str(brightness))
 
     # Notify others
-    self.send_effect_event('setBrightness', brightness)
+    self.send_effect_event('setBrightness', self.method_args['brightness'])
 
 
 @endpoint('razer.device.lighting.charging', 'setChargingWave', in_sig='i')
@@ -268,7 +268,7 @@ def set_fast_charging_brightness(self, brightness):
         driver_file.write(str(brightness))
 
     # Notify others
-    self.send_effect_event('setBrightness', brightness)
+    self.send_effect_event('setBrightness', self.method_args['brightness'])
 
 
 @endpoint('razer.device.lighting.fast_charging', 'setFastChargingWave', in_sig='i')
@@ -495,7 +495,7 @@ def set_fully_charged_brightness(self, brightness):
         driver_file.write(str(brightness))
 
     # Notify others
-    self.send_effect_event('setBrightness', brightness)
+    self.send_effect_event('setBrightness', self.method_args['brightness'])
 
 
 @endpoint('razer.device.lighting.fully_charged', 'setFullyChargedWave', in_sig='i')

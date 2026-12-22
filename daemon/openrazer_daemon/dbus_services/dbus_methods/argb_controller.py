@@ -48,7 +48,7 @@ def _set_channel_brightness(self, channel, brightness):
         driver_file.write(str(brightness))
 
     # Notify others
-    self.send_effect_event('setBrightness', brightness)
+    self.send_effect_event('setBrightness', self.method_args['brightness'])
 
 
 @endpoint('razer.device.lighting.channel', 'setChannelBrightness', in_sig='qd')

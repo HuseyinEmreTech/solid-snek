@@ -47,7 +47,7 @@ def set_brightness(self, brightness):
         driver_file.write(str(brightness))
 
     # Notify others
-    self.send_effect_event('setBrightness', brightness)
+    self.send_effect_event('setBrightness', self.method_args['brightness'])
 
 
 @endpoint('razer.device.led.gamemode', 'getGameMode', out_sig='b')
