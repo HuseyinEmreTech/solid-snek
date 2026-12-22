@@ -16,8 +16,8 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::daemon::Battery;
 use crate::lang::t;
 
-const RAZER_VENDOR: u32 = 0x1532;
-const DONGLES: [u32; 3] = [0x051A, 0x051C, 0x051E];
+pub(crate) const RAZER_VENDOR: u32 = 0x1532;
+pub(crate) const DONGLES: [u32; 3] = [0x051A, 0x051C, 0x051E];
 const HEADSETS: [u32; 3] = [0x051B, 0x051D, 0x051F];
 const REPORT_ID: u8 = 0xFF;
 const PAIR_COMMAND: [u8; 4] = [REPORT_ID, 0x19, 0x00, 0x40];

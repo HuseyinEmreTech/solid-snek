@@ -527,6 +527,7 @@ mod tests {
             include_str!("gui/widgets.rs"),
             &daemon[label_start..label_end],
             include_str!("pairing.rs"),
+            include_str!("audio.rs"),
         ] {
             pairs.extend(scan_t_pairs(source));
         }
