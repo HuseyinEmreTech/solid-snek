@@ -7,8 +7,11 @@ edition = "2024"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 eframe = "0.38.1"
+evdev = "0.13.2"
 libc = "0.2.192"
-serde = "1.0.230"
+serde = { version = "1.0.230", features = ["derive"] }
+signal-hook = { version = "0.4", default-features = false }
+toml = "1"
 zbus = "5"
 zbus_xml = "5"
 

@@ -3,6 +3,7 @@
 mod daemon;
 mod gui;
 mod pairing;
+mod remap;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -10,6 +11,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use daemon::{
     Client, Command, Device, DpiStages, Effect, EffectArgs, Rgb, Setting, Zone, find_device,
 };
+use remap::RemapArgs;
 
 /// Razer cihazlarını yönetir. Komut verilmezse pencere açılır.
 #[derive(Parser)]
@@ -25,6 +27,8 @@ enum Action {
     Daemon(DaemonAction),
     /// Nari kulaklığı USB alıcısıyla eşleştirir (kulaklık kabloyla bağlı ve açık olmalı)
     PairNari,
+    /// Tuşları yeniden eşler ve makroları çalıştırır (durdurmak için Ctrl+C)
+    Remap(RemapArgs),
 }
 
 #[derive(Subcommand)]
@@ -99,6 +103,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some(Action::Daemon(action)) => run(action),
+        Some(Action::Remap(args)) => remap::run(args),
         None => gui::run(),
     }
 }
