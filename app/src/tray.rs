@@ -483,10 +483,7 @@ pub fn apply(preferences: &Preferences) -> Result<()> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).with_context(|| show(dir))?;
         }
-        let exe = std::env::current_exe().context(t(
-            "uygulama yolu bulunamadı",
-            "could not find the application path",
-        ))?;
+        let exe = own_exe()?;
         fs::write(&path, desktop_entry(&exe.to_string_lossy())).with_context(|| show(&path))?;
         start_background()?;
     } else {
@@ -500,10 +497,7 @@ pub fn apply(preferences: &Preferences) -> Result<()> {
 }
 
 pub fn start_background() -> Result<()> {
-    let exe = std::env::current_exe().context(t(
-        "uygulama yolu bulunamadı",
-        "could not find the application path",
-    ))?;
+    let exe = own_exe()?;
     let mut command = Command::new(exe);
     command.arg("background");
     spawn_detached(command).context(t(
@@ -559,6 +553,22 @@ fn desktop_entry(exe: &str) -> String {
     )
 }
 
+fn own_exe() -> Result<PathBuf> {
+    let exe = std::env::current_exe().context(t(
+        "uygulama yolu bulunamadı",
+        "could not find the application path",
+    ))?;
+    Ok(installed_path(exe))
+}
+
+/// Çalışırken güncellenen uygulamanın yoluna çekirdek " (deleted)" ekler; yenisi aynı yerdedir.
+fn installed_path(exe: PathBuf) -> PathBuf {
+    exe.to_str()
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+        .map(PathBuf::from)
+        .unwrap_or(exe)
+}
+
 /// Masaüstü girişi iki kez kaçış uygular: önce metin, sonra Exec bağımsız değişkeni.
 fn quote_exec_arg(arg: &str) -> String {
     let mut out = String::from("\"");
@@ -579,10 +589,7 @@ fn quote_exec_arg(arg: &str) -> String {
 }
 
 fn spawn_window() -> Result<()> {
-    let exe = std::env::current_exe().context(t(
-        "uygulama yolu bulunamadı",
-        "could not find the application path",
-    ))?;
+    let exe = own_exe()?;
     spawn_detached(Command::new(exe)).context(t("pencere açılamadı", "could not open the window"))
 }
 
@@ -722,6 +729,16 @@ mod tests {
         let view = View::new(&readings, &[HEADSET_ID.into()], false);
         assert_eq!(view.lowest(), Some((80.0, false)));
         assert!(view.headset.is_none());
+    }
+
+    #[test]
+    fn an_updated_app_keeps_its_path() {
+        for path in ["/opt/solid-snek", "/opt/solid-snek (deleted)"] {
+            assert_eq!(
+                installed_path(path.into()),
+                PathBuf::from("/opt/solid-snek")
+            );
+        }
     }
 
     #[test]
