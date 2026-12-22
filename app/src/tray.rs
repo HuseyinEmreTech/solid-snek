@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use ksni::blocking::TrayMethods;
 use zbus::blocking::Connection;
+use zbus::fdo::RequestNameFlags;
 
 use crate::daemon::{Battery, Client};
 use crate::keys::show;
@@ -207,7 +208,7 @@ pub fn run() -> Result<()> {
         "oturum D-Bus'ına bağlanılamadı",
         "could not connect to the session D-Bus",
     ))?;
-    match connection.request_name(TRAY_BUS) {
+    match claim(&connection, TRAY_BUS) {
         Ok(()) => {}
         Err(zbus::Error::NameTaken) => return Ok(()),
         Err(error) => {
@@ -292,7 +293,7 @@ pub fn apply(preferences: &Preferences) -> Result<()> {
 #[expect(dead_code, reason = "pencere kodu daha sonra ekleniyor")]
 pub fn claim_window() -> Option<Connection> {
     let connection = Connection::session().ok()?;
-    connection.request_name(WINDOW_BUS).ok()?;
+    claim(&connection, WINDOW_BUS).ok()?;
     Some(connection)
 }
 
@@ -302,6 +303,13 @@ pub fn host_present() -> bool {
         return false;
     };
     has_owner(&connection, WATCHER_BUS)
+}
+
+/// Adı ya hemen alır ya da `NameTaken` döner. `request_name` belgesinin aksine sıraya giriyor.
+fn claim(connection: &Connection, name: &str) -> zbus::Result<()> {
+    connection
+        .request_name_with_flags(name, RequestNameFlags::DoNotQueue.into())
+        .map(|_| ())
 }
 
 fn has_owner(connection: &Connection, name: &str) -> bool {

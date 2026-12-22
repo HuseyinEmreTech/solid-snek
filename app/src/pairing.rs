@@ -161,7 +161,8 @@ fn parse_hid_name(uevent: &str) -> Option<String> {
         .lines()
         .find_map(|line| line.strip_prefix("HID_NAME="))
         .filter(|name| !name.is_empty())
-        .map(str::to_owned)
+        // Nari alıcısı üreticiyi iki kez yazar: "Razer Razer Nari Essential".
+        .map(|name| name.replacen("Razer Razer ", "Razer ", 1))
 }
 
 /// Verilen numaralı özellik raporunun boyunu bulur; rapor yoksa `None`.
@@ -342,7 +343,7 @@ mod tests {
     fn hid_name_is_read_from_uevent() {
         assert_eq!(
             parse_hid_name("HID_ID=1\nHID_NAME=Razer Razer Nari Essential\n"),
-            Some("Razer Razer Nari Essential".to_owned())
+            Some("Razer Nari Essential".to_owned())
         );
         assert_eq!(parse_hid_name("HID_NAME=\n"), None);
         assert_eq!(parse_hid_name("HID_ID=1\n"), None);
